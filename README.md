@@ -1,7 +1,6 @@
 # StockFlow
 
-StockFlow is a personal software development project focused on
-building an Inventory and Order Management System.
+StockFlow is a personal software development project focused on building an Inventory and Order Management System.
 
 ## Project Goals
 
@@ -9,7 +8,7 @@ building an Inventory and Order Management System.
 - Practice backend and full-stack software development.
 - Apply AI-assisted software development workflows.
 - Demonstrate software engineering practices suitable for
-  Junior Backend / Software Engineer roles.
+Junior Backend / Software Engineer roles.
 
 ## Planned Technology Stack
 
