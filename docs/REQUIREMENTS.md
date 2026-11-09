@@ -29,8 +29,12 @@ products that are currently out of stock.
 registering and logging in, place orders and access their own order history.
 - **Admin, Manager, Staff, and Viewer:** Internal role names used by the
 product, inventory, and order permission rules below. Permissions outside the functions specified here are not fully defined. Viewer can view basic information and statuses for all orders, but cannot create, cancel, or update orders, view Customer Shipping Addresses, or access additional Customer Personal Information through order viewing.
+- Confirmed role combinations: Admin + Manager is allowed; Staff + Viewer is
+prohibited; Customer cannot be combined with any internal role. Other role
+combinations remain unspecified.
 - **Internal employee:** The general user category responsible for managing
-products, inventory, and orders; the complete role structure is unresolved.
+products, inventory, and orders; permissions beyond the confirmed role
+combinations and functions remain unspecified.
 
 ## 3. Confirmed Functional Requirements
 
@@ -72,7 +76,9 @@ money transfer. Customers can retry failed payments, and payment attempts are re
 - Payment statuses are Unpaid, Pending, Paid, and Failed, with meanings defined
 in the Payment rules. Customers may retry failed payments without a fixed attempt limit during the original 24-hour validity period. Retries do not extend the deadline; payment cannot continue against an expired, automatically cancelled order.
 - The 24-hour payment period begins at successful order creation. If payment
-has not succeeded within that period, the order is automatically cancelled, inventory is restored, and an inventory transaction record is created.
+has not succeeded within that period, the order is automatically cancelled and
+inventory is restored through Cancellation Restoration records. Each record
+links to a specific Sales Deduction; an Order may have multiple such pairs.
 - StockFlow uses internal order fulfillment. Internal employees manage the
 delivery workflow. Admin and Manager update order statuses; Staff can view orders but cannot update statuses. Third-party courier integration and customer self-pickup are outside the confirmed MVP policy.
 
@@ -106,8 +112,15 @@ multiple products. Admin and Manager can create, modify, and manage categories, 
 retain their category association, and archived categories cannot be assigned to new products.
 - A product can have at most one image. Admin and Manager can upload or replace
 it. Images are optional; a product without an image can still be created, and a default placeholder image is displayed when no product image exists.
-- Each product stores its current Selling Price and Cost Price. Only Admin and
-Manager can view or access Cost Price; Staff, Viewer, and Customers cannot view or access it. Cost Price stores the latest value. Updating Cost Price does not recalculate historical inventory costs. FIFO and Weighted Average Cost methods are outside the MVP.
+- Each Product may have zero or more independent Product Price Records, each
+for one supported currency and containing both Selling Price and Cost Price in
+the same currency. A Product may be created without a price record and may
+remain Active. The `(product_id, currency)` pair is unique. Only Admin and
+Manager can view or manage Cost Price; Staff, Viewer, and Customers cannot
+access it. Cost Price is the current reference cost, not necessarily the cost
+paid on a particular supplier invoice. FIFO, Weighted Average Cost, full
+inventory valuation, and complete accounting/profit functionality are outside
+the MVP.
 
 ### Product catalogue and category rules (Questions 51–56)
 
@@ -147,8 +160,8 @@ Stock Out, or Stock Adjustment.
 checkout; if it changed, the customer must confirm the updated price before proceeding or may stop checkout.
 - The order stores the confirmed current product unit price as a snapshot.
 Later product price changes do not change historical orders.
-- Products store their current Selling Price. A change to Selling Price affects
-future orders only; existing orders retain the price captured when they were created.
+- Product Price Records store current Selling Prices. A change affects future
+orders only; existing orders retain the price captured when they were created.
 - Subtotal is calculated from item quantities and unit prices. Order total is
 product subtotal plus one fixed shipping fee per order.
 - The fixed shipping fee is charged once per order and does not depend on item
@@ -167,7 +180,11 @@ orders retain their original shipping fee and currency if current fees change. T
 ### Currency and pricing rules (Questions 57–60)
 
 - StockFlow supports multiple currencies; it is not restricted to one currency.
-Product Selling Price, Product Cost Price, Order Item Price Snapshot, and Shipping Fee each have an explicitly identifiable currency.
+Each Product may have zero or more Product Price Records, each containing both
+Selling Price and Cost Price for one currency. The supported currencies are
+MYR, SGD, and USD; a Product need not have a record for every currency and may
+have none. Order Item Price Snapshot and Shipping Fee also have an explicitly
+identifiable currency.
 - Historical Orders retain their original order currency. Changes to current
 Product pricing or currency settings do not alter historical Order records.
 - Each Order uses a single currency. Products in the same Cart must use the
@@ -177,7 +194,37 @@ Mixed-currency Orders and automatic currency conversion during Checkout are not 
 - Currency assignment is system-assigned. Customers do not select currency in
 the Product Catalogue or Checkout. The system determines and consistently applies the Customer's default currency throughout shopping and ordering.
 - The Customer Account Country is the basis for the default currency, using a
-Country-to-Currency mapping. Do not assume every Country has only one possible currency.
+Country-to-Currency mapping. The currently supported countries each have one
+default currency; do not assume every Country has only one possible currency in
+general.
+- A Customer Catalogue displays a Product only if the Product and its Category
+are Active and the Product has a complete Product Price Record matching the
+Customer's default currency. A Product without a matching currency record is
+hidden. There is no fallback price or currency conversion.
+- Only Admin and Manager can view or manage Cost Price; Staff, Viewer, and
+Customers cannot access it.
+
+### Product Price Version and Checkout Confirmation
+
+- Each Product Price Record has its own `price_version`, initially `1`.
+- Every actual Selling Price modification increments that record's version,
+including restoring a prior Selling Price. Cost Price changes do not increment
+the version. Changes to one currency record do not affect other currency records.
+- The backend returns the current version with relevant Customer Cart/price
+information. Checkout submits the version the Customer saw and compares it with
+the current database version.
+- If the version differs, Checkout returns HTTP `409 PRICE_CHANGED` with the
+latest price and version. After reviewing them, the Customer resubmits the
+same Checkout intent and Idempotency Key with the newly observed version(s).
+The backend always reads the authoritative amount from the database and never
+trusts a client-submitted price amount.
+- Confirmation uses the same Checkout Idempotency Key and same Checkout intent.
+A `409 PRICE_CHANGED` does not consume the key. Checkout revalidates version and
+current price while holding the required Product Price row locks. Price changes
+and their version increments are atomic.
+- No separate price-confirmation token or price-history entity is introduced.
+The Order Item retains the historical unit-price and currency snapshot; no
+price-version snapshot is required.
 #### Account Country changes (Questions 61–64)
 
 - **Q61 — Customer Country Modification:** Customers may change their Account
@@ -188,6 +235,14 @@ currency changes after an Account Country change, the system clears the existing
 or automatically cancel existing Orders. Existing Order currency, amounts, Order Item Price Snapshots, Shipping Fee snapshots, and Shipping Address Snapshots remain unchanged. Subsequent new Orders use the updated default currency.
 - **Q64 — Country Change and Account Address:** Changing Account Country does
 not change the Customer's Default Shipping Address. Account Country and Shipping Address Country are separate. If the saved address no longer matches the Account Country, it is not eligible for Checkout until updated. Customers must update their Shipping Address themselves if their actual delivery destination changes.
+- Customers may change Account Country using `PATCH /api/me/account-country`
+with request `{ "country": "Singapore" }` (using any supported country). The
+backend locks the Customer User, updates Account
+Country and derives default currency in one transaction. Only if default
+currency changes does the transaction clear Active Cart Items. The Customer is
+notified after commit. Existing Orders and snapshots remain unchanged; the
+Default Shipping Address is not automatically modified and no FX conversion
+occurs.
 
 ### Shipping destination and address rules (Questions 65–73)
 
@@ -199,6 +254,12 @@ Addresses and designate one saved address as the Default. Checkout preselects th
 another saved address as Default before deleting the current Default. The system does not automatically select a replacement. If only one saved address exists, the Customer must add and designate another address before deleting the existing one.
 - **Q68 — Minimum Shipping Address Requirement:** A Shipping Address is
 required before Checkout, not during registration. Customers may browse Products and manage a Cart without one. Checkout requires at least one valid saved address and a designated Default; if none is available, Checkout is blocked and the Customer is prompted to add or update an address.
+- Checkout always requires at least one valid Saved Address and a valid
+designated Default Address, even when the Customer selects another eligible
+Saved Address. Checkout preselects the Default. If the Default Address country
+does not match Account Country, Checkout is blocked until the Default is
+corrected or replaced. Deleting the current Default requires another valid
+Default to be designated first.
 - **Q69 — Shipping Address Required Fields:** Each saved Shipping Address
 requires Recipient Full Name, Contact Phone Number, Address Line 1, City / Town, State / Province, Postal Code, and Country. Address Line 2 is optional.
 - **Q70 — Shipping Address Contact Phone:** Each Shipping Address has its own
@@ -209,6 +270,16 @@ belong exclusively to the Customer who created them. Customers can view, use, mo
 and Staff may access Shipping Address information only when it is associated with a relevant Order and required for order handling or delivery. They cannot freely browse all Customer Saved Addresses. Customer Saved Addresses and Order Shipping Address Snapshots are separate. Viewer does not automatically receive Shipping Address access based on Order viewing permissions.
 - **Q73 — Customer Saved Address Management by Admin / Manager:**
 Admin and Manager may view Customer Saved Addresses only through relevant Orders. They cannot directly browse, create, modify, or delete Customer Saved Addresses. Customers remain responsible for managing their own saved addresses.
+
+Staff access to fulfilment details is limited to
+`GET /api/staff/orders/{orderId}/fulfilment`. The response contains only Order
+ID and relevant status, recipient name and phone, shipping address, and necessary
+Order Items. Address data comes from the immutable Order Address Snapshot. It
+excludes Customer Account Profile, Account Country, Email, and the Customer's
+Saved Address list. Admin and Manager may access address information through
+relevant Orders. Viewer is denied this Fulfilment View, even if the Order ID is
+known. This grants no Saved Address management or general browsing permission to
+Staff.
 
 ### Product availability and archival
 
@@ -232,8 +303,10 @@ resulting quantity is calculated from existing stock plus the adjustment.
 in negative stock.
 - A failed payment does not automatically cancel an order. The order remains
 Pending and its inventory remains deducted.
-- Expiry cancellation restores inventory and creates an inventory transaction
-record. Every successful cancellation restores deducted inventory exactly once, as detailed under Cancellation.
+- Expiry cancellation restores inventory through Cancellation Restoration
+records. Each Sales Deduction may have at most one corresponding Restoration,
+linked to that deduction; an Order may have multiple such pairs. Restoration
+processing is idempotent and must not duplicate a Sales Deduction's restoration.
 
 ### Cancellation
 
@@ -242,8 +315,12 @@ record. Every successful cancellation restores deducted inventory exactly once, 
 provide a reason.
 - A Cancelled order cannot be cancelled again.
 - Completed orders cannot be cancelled through normal cancellation.
-- Every successfully cancelled order restores its deducted inventory exactly
-once and creates an inventory transaction record. This includes customer cancellation of their own Pending orders, Admin, Manager, or Staff cancellation of Pending or Processing orders, and automatic cancellation after payment expiry.
+- For each Sales Deduction, a successful cancellation creates at most one
+corresponding Cancellation Restoration linked to that deduction; an Order may
+have multiple such pairs. Restoration processing is idempotent. This applies to
+customer cancellation of their own Pending orders, Admin, Manager, or Staff
+cancellation of Pending or Processing orders, and automatic cancellation after
+payment expiry.
 - Cancelling an order does not automatically change its Payment Status and
 does not automatically trigger a refund. A Paid status remains Paid after cancellation; an Unpaid status remains unchanged. Payment and order statuses are independent.
 
@@ -277,13 +354,50 @@ Checkout, and another eligible saved address may be selected. The chosen address
   - **Failed:** A payment attempt failed.
 - Customers can retry failed payments, and payment attempts are recorded
 separately. There is no fixed retry attempt limit, but retries must occur within the original order payment validity period.
+- Each Order may have at most one Pending Payment Attempt. Creating an attempt
+locks the Order, checks eligibility and existing attempts, then creates it. A
+Pending attempt with `success_confirmed_at` still blocks another. Failed attempts
+may be retried without a fixed count while the Order remains eligible within its
+original payment period. Payment Failure cannot mark an attempt Failed after its
+success marker is persisted.
+- Payment Success uses two transactions. Phase 1 locks Order before Attempt,
+validates eligibility/deadline, stores server-generated `success_confirmed_at`,
+and commits. Phase 2 separately locks Order before Attempt, finalizes the attempt
+as Paid, and updates aggregate Order Payment Status. If Phase 2 fails, the
+success marker remains, the attempt is not marked Failed, and HTTP `202 Accepted`
+indicates finalization is incomplete. A later recovery completes Phase 2 without
+simulating success again.
 - The 24-hour payment validity period starts at successful order creation and
 uses the original order creation timestamp. Failures and retries do not reset or extend the deadline.
 - If payment has not succeeded within 24 hours, the order is automatically
 cancelled. The customer cannot continue payment attempts against that order.
 - Cancellation does not change payment status or automatically issue a refund.
-- Expiry cancellation restores inventory and creates an inventory transaction
-record. Expiry cancellation and payment success must be concurrency-safe.
+- Expiry cancellation creates at most one Cancellation Restoration for each
+Sales Deduction, linked to that deduction; an Order may have multiple such
+pairs. Restoration processing is idempotent. Expiry cancellation and payment
+success must be concurrency-safe.
+### Payment Finalization Recovery and Expiry Scheduling
+
+- Payment Finalization Recovery and Payment Expiry are separate Laravel
+Scheduler Artisan Commands, each scheduled every minute. Queue infrastructure is
+not required for the MVP.
+- Finalization Recovery scans attempts where `success_confirmed_at IS NOT NULL`
+and `attempt_status = Pending`, then retries the same idempotent Phase 2 process
+with Order-before-Payment-Attempt locking. Temporary database, connection, or
+deadlock failures leave the success marker intact for a later retry. Persistent
+invariant failures retain the successful event and are logged/alerted to
+internal operators. No finite retry cap discards a valid success event.
+- Payment Expiry scans Orders past their original 24-hour deadline that are
+eligible for expiry. It locks Order first and then related Payment Attempts. If a
+valid success marker exists at or before the deadline, the Order is not expired
+and Recovery completes finalization. Otherwise the Order is automatically
+cancelled, remaining Pending attempts become Failed with
+`failure_reason = order_expired`, stock is restored, and Cancellation Restoration
+records are created. These expiry cancellation changes occur in one transaction
+and can be retried during a later scan.
+- The two commands use consistent lock ordering and idempotent operations.
+Scheduler overlap prevention may be used, but database locks and idempotency are
+the correctness guarantees.
 
 ## 5. Order and Payment Lifecycle
 
@@ -300,9 +414,19 @@ Pending → Processing requires Payment Status `Paid` and Admin / Manager confir
 5. Payment is simulated and tracked separately from order status. The confirmed
 payment statuses are Unpaid, Pending, Paid, and Failed. Attempts are recorded separately. On failure, the order remains Pending, stock remains deducted, and the customer may retry without a fixed attempt limit.
 6. Payment validity lasts 24 hours from successful order creation. Failures and
-retries do not reset or extend the deadline. Expiry automatically cancels the order, restores inventory exactly once, and creates an inventory transaction record. Expiry cancellation and payment success must be handled safely when concurrent.
+retries do not reset or extend the deadline. Expiry automatically cancels the
+order. For each Sales Deduction, cancellation creates at most one corresponding
+Cancellation Restoration linked to that deduction; an Order may have multiple
+such pairs. Restoration is idempotent, including on expiry retries. Expiry
+cancellation and payment success must be handled safely when concurrent.
 7. Customers can view their own orders and their full order details. They may
-cancel only their own Pending orders. Admin, Manager, and Staff may cancel Pending and Processing orders with a mandatory reason. Completed orders cannot be cancelled through normal cancellation. Each successful cancellation restores deducted stock exactly once and creates an inventory transaction record. Cancellation does not change payment status or automatically trigger a refund.
+cancel only their own Pending orders. Admin, Manager, and Staff may cancel
+Pending and Processing orders with a mandatory reason. Completed orders cannot
+be cancelled through normal cancellation. Each Sales Deduction is restored by
+at most one corresponding Cancellation Restoration linked to that deduction;
+an Order may have multiple such pairs. Restoration is idempotent and must not
+duplicate a Sales Deduction's restoration. Cancellation does not change payment
+status or automatically trigger a refund.
 8. Customers cannot directly modify products, quantities, or shipping address
 after order creation. They must cancel the original order and create a new order to change details. The new order is revalidated for stock and current prices and receives its own price and shipping address snapshots.
 
@@ -319,8 +443,12 @@ the system calculates the resulting stock from the current stock.
 - No order deduction, Stock Out, or Stock Adjustment may cause negative stock;
 reject any such operation.
 - Payment failure leaves deducted inventory in place.
-- Every successfully cancelled order restores its deducted inventory exactly
-once and creates an inventory transaction record, including customer cancellation of their own Pending order; Admin, Manager, or Staff cancellation of Pending or Processing orders; and automatic cancellation after payment expiry.
+- For each Sales Deduction, a successful cancellation creates at most one
+corresponding Cancellation Restoration linked to that deduction; an Order may
+have multiple such pairs. Restoration processing is idempotent. This includes
+customer cancellation of their own Pending order; Admin, Manager, or Staff
+cancellation of Pending or Processing orders; and automatic cancellation after
+payment expiry.
 - Product archival does not clear its existing stock records.
 
 ### Stock quantity and inventory transaction types (Questions 39–40)
@@ -334,8 +462,18 @@ editing of stock quantities is not allowed; the system updates current stock thr
   - **Sales Deduction** — system-triggered operation associated with the
     relevant order.
   - **Cancellation Restoration** — system-triggered operation associated with
-    the relevant order and cancellation operation. Restoration must not occur
-    more than once for the same cancellation.
+    the relevant Order and cancellation operation. Each Restoration references
+    its specific Sales Deduction; each Sales Deduction can have at most one
+    corresponding Restoration, while an Order may have multiple such pairs.
+- Stored transaction quantity is always greater than zero and
+`movement_direction` is `IN` or `OUT`. Stock In = IN; Stock Out = OUT; Sales
+Deduction = OUT; Cancellation Restoration = IN; Stock Adjustment may be IN or
+OUT. Adjustment input may be positive or negative; the backend stores a
+positive quantity and corresponding direction. Zero adjustment is rejected.
+IN increases stock and OUT decreases stock. Database constraints enforce
+positive quantity and valid direction; the backend validates allowed
+transaction-type/direction combinations. Physical quantity type and precision
+remain undecided.
 
 ### Permissions
 
@@ -365,6 +503,22 @@ the original record must be preserved. System-generated Sales Deduction and Canc
 Reversal Transaction cannot itself be reversed. Further corrections must use a new Stock In, Stock Out, or Stock Adjustment transaction. Duplicate reversals must be prevented.
 - Every inventory transaction receives an automatically generated unique
 Reference Number. Users cannot modify it manually. A Reversal Transaction receives its own Reference Number and remains associated with the original transaction.
+- A Reversal is not a sixth transaction type: it retains the original
+transaction type and links to the original through
+`reversal_of_transaction_id`. Its quantity equals the original quantity and its
+direction is opposite. A correction reason is mandatory. Original transactions
+are immutable. A reversal that would cause negative inventory is rejected.
+Database uniqueness prevents multiple reversals; the backend validates
+eligibility and business rules.
+- Sales Deduction is created only through successful Checkout; Cancellation
+Restoration only through successful Order Cancellation. Employees cannot
+manually create, modify, delete, or reverse these system-generated transactions.
+Checkout/Cancellation atomically update stock, create transaction records, and
+update the relevant Order. Each Restoration links to its specific Sales
+Deduction through nullable unique `restores_transaction_id`; one Sales
+Deduction can have at most one Restoration, while multiple deduction/restoration
+pairs may exist for one Order. Restoration processing is idempotent and
+prevents duplicate Restoration of any Sales Deduction.
 
 ### Audit Trail (Questions 42, 45–46, 50)
 
@@ -396,7 +550,8 @@ No other non-functional targets (such as performance, availability, retention, a
 These remain recommendations only and are not confirmed business requirements.
 
 - Define explicit, atomic state transitions for order, payment, expiry, and
-cancellation operations to support the confirmed concurrency and one-time-restoration rules.
+cancellation operations to support the confirmed concurrency and per-Sales-
+Deduction restoration rules.
 - Consider consistent inventory transaction fields, such as Previous Stock,
 New Stock, Adjustment Quantity, Reason, Performed By, and Timestamp. These fields were suggested for Stock Adjustment and are not confirmed requirements.
 - Define the remaining role permissions for order management and any other
@@ -538,7 +693,9 @@ business processes.
 
 - Admin can cancel `Pending` and `Processing` orders.
 - A cancellation reason is mandatory.
-- The system automatically restores the corresponding inventory.
+- The system creates at most one Cancellation Restoration for each Sales
+Deduction, linked to that deduction; an Order may have multiple such pairs.
+Restoration processing is idempotent.
 - `Completed` orders cannot be cancelled through the normal cancellation
 process.
 
@@ -562,4 +719,3 @@ from Customer Carts.
 - Checkout must revalidate Product and Category status.
 - If a Product is Archived or its Category is Archived, Checkout is blocked.
 - The Customer must remove the ineligible item before proceeding.
-

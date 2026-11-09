@@ -151,7 +151,9 @@ Detailed authentication implementation and session/token strategy remain to be d
 
 - Create, update, archive, and reactivate products.
 - Generate and manage unique Product SKUs.
-- Manage product names, descriptions, selling prices, cost prices, and product images.
+- Manage product names, descriptions, product images, and independent currency-specific Product Price records.
+- A Product may have zero or more Product Price records. Each record contains both Selling Price and Cost Price for one supported currency, initially MYR, SGD, or USD; `(product_id, currency)` is unique. Products without price records may remain Active.
+- Each Product Price record has its own `price_version`, initially `1`. Every actual Selling Price change increments only that record's version; Cost Price changes do not. Selling Price and its version change atomically.
 - Create, update, archive, and reactivate product categories.
 - Manage product-to-category associations.
 - Provide eligible product information for the customer-facing catalogue.
@@ -198,6 +200,33 @@ Product and Category lifecycle rules must be respected. Archiving a Category doe
 - Stock Adjustment
 - Sales Deduction
 - Cancellation Restoration
+
+Inventory transaction records store a positive `quantity` and separate
+`movement_direction` (`IN` or `OUT`). Stock In is IN; Stock Out is OUT; Sales
+Deduction is OUT; Cancellation Restoration is IN; Stock Adjustment may be IN or
+OUT. The user may enter a positive or negative adjustment quantity; the backend
+converts it to positive stored quantity and the corresponding direction, and
+rejects zero. IN increases stock and OUT decreases stock. Database constraints
+enforce positive quantity and valid direction; backend validation enforces the
+allowed type/direction combinations. Physical quantity type/precision remains
+undecided.
+
+A reversal is not a separate transaction type: it retains the original type,
+uses equal quantity and opposite direction, and links through
+`reversal_of_transaction_id`. Correction reason is mandatory, original
+transactions remain immutable, an original may be reversed once, and a reversal
+cannot itself be reversed. Reject a reversal that would make inventory negative.
+Only manual Stock In, Stock Out, and Stock Adjustment may be reversed; Sales
+Deduction and Cancellation Restoration cannot.
+
+Sales Deduction is created only through successful Checkout and Cancellation
+Restoration only through successful Order Cancellation. Employees cannot
+manually create, modify, delete, or reverse these system-generated records.
+Checkout and cancellation atomically update stock, create records, and update
+the relevant Order. Every Cancellation Restoration links to its specific Sales
+Deduction through nullable unique `restores_transaction_id`; each deduction has
+at most one restoration, while an Order may have multiple deduction/restoration
+pairs. Idempotency prevents duplicate restoration.
 
 **Access Control:**
 
@@ -280,7 +309,7 @@ Shipping Address Management handles customer saved addresses. Order Management u
 - Stock is deducted immediately after successful order creation.
 - Orders preserve historical price and shipping information.
 - Customers cannot directly modify successfully created orders.
-- Eligible cancellations restore inventory exactly once.
+- Each Sales Deduction can have at most one corresponding Cancellation Restoration linked to that deduction; an Order may have multiple such pairs.
 - Payment status and order status are managed separately.
 - Orders automatically expire and are cancelled if payment is not successful within the original 24-hour validity period.
 - Payment success and expiry cancellation must be concurrency-safe.
@@ -336,7 +365,7 @@ Payment success does not automatically move an order from Pending to Processing.
 - Payment retries do not extend or reset the deadline.
 - Failed payment attempts do not cancel the order or restore inventory.
 - Expired orders cannot accept further payment attempts.
-- Expiry cancellation restores inventory exactly once.
+- Each Sales Deduction can have at most one corresponding Cancellation Restoration linked to that deduction; an Order may have multiple such pairs.
 - Payment success and expiry cancellation must be concurrency-safe.
 - Cancellation does not automatically issue a refund or change the payment status.
 
@@ -382,10 +411,18 @@ The following operations use the approved database transaction boundaries. Each 
 - Critical information is revalidated inside the transaction.
 - The Parent Cart is locked before accessing or modifying its Cart Items.
 - Relevant Customer, Saved Address, Category, Product, and Inventory records are locked.
-- The transaction revalidates Product and Category activity, confirmed prices, Customer country and currency, address ownership and eligibility, and stock.
+- The transaction revalidates Product and Category activity, current Product Price versions and Selling Prices, Customer country and currency, address ownership and eligibility, and stock.
+- The transaction locks relevant Product Price rows and revalidates their current `price_version` and Selling Price. Selling Price and its version change atomically.
+- If the submitted version is stale, Checkout returns `409 PRICE_CHANGED` with the latest Selling Price and version; the response does not consume the Checkout idempotency key. After reviewing the latest information, the Customer resubmits the same Checkout intent and key with the newly observed version(s) in `price_versions`. The backend never trusts a client-submitted price amount.
 - The transaction creates the Order, Order Items, Sales Deduction Inventory Transactions, and Order Address Snapshot.
 - Inventory is deducted and Cart Items are cleared within the same transaction.
 - Customer confirmation is required before Checkout can proceed when prices have changed.
+
+#### Payment Attempt Creation
+
+- Creation uses one transaction and locks the Order before checking or creating a Payment Attempt.
+- At most one Pending attempt may exist per Order. A Pending attempt with `success_confirmed_at` still blocks another attempt. A new attempt is allowed after previous attempts are Failed if the Order remains eligible and within the original deadline.
+- Paid, expired, and cancelled Orders cannot accept attempts. Concurrent creation requests serialize through the Order lock.
 
 #### Manual Inventory Operations
 
@@ -398,6 +435,7 @@ The following operations use the approved database transaction boundaries. Each 
 - Payment Failure uses one database transaction.
 - The transaction locks the Order before the Payment Attempt and revalidates that the Order and attempt are eligible for failure processing.
 - It changes a Pending Payment Attempt to Failed and updates the aggregate Order Payment Status atomically.
+- Payment Failure rejects an attempt with `success_confirmed_at` already persisted; a valid success event cannot be marked Failed.
 - Payment Failure coordinates with Payment Expiry through the shared Order-before-Payment-Attempt lock order. If expiry has taken effect, the attempt is not independently changed; expiry marks remaining Pending attempts as Failed with `failure_reason = order_expired`.
 - Paid and Failed Payment Attempts are terminal and cannot be reopened. Payment failure does not cancel the Order or restore inventory.
 
@@ -406,7 +444,7 @@ The following operations use the approved database transaction boundaries. Each 
 - Order Cancellation uses one database transaction.
 - The Order is locked first, and cancellation eligibility and current Order Status are validated after locking.
 - Affected Inventory records are locked in ascending `inventory_id` order.
-- The transaction restores stock, creates corresponding Cancellation Restoration records, and updates Order Status and cancellation attribution.
+- For each Sales Deduction on the Order, the transaction creates at most one corresponding Cancellation Restoration, links it through `restores_transaction_id`, and restores that deduction's quantity. It then updates Order Status and cancellation attribution.
 - Duplicate restoration is prevented through Order locking, state validation, and database uniqueness constraints.
 - `restores_transaction_id` is separate from `reversal_of_transaction_id`.
 
@@ -416,15 +454,17 @@ The following operations use the approved database transaction boundaries. Each 
 - Phase 1 and Phase 2 are separate database transactions. Phase 1 locks the Order before the Payment Attempt, validates Order eligibility and the deadline, generates the server-side `success_confirmed_at` value, and commits that persisted confirmation.
 - Phase 2 runs in a separate database transaction, locks the Order before the Payment Attempt, finalizes the Payment Attempt, and updates the Order Payment Status.
 - If Phase 2 fails, the Phase 1 success confirmation remains committed and can be used by a later finalization retry.
+- Phase 2 failure does not mark the attempt Failed or discard the success marker. The API returns `202 Accepted` when a successful event is persisted but finalization remains incomplete; this does not mean the attempt is already Paid.
 - Order Status remains Pending after successful payment.
 - A persisted success confirmation within the deadline must be respected by expiry handling.
+- A separate Laravel Scheduler Artisan Command runs every minute. It scans attempts with non-null `success_confirmed_at` and Pending status, then retries the same idempotent Phase 2 flow, preserving Order-before-Payment-Attempt locking. Temporary database, connection, or deadlock failures leave the marker for a later scan. Persistent invariant failures retain the successful event and are logged/alerted to internal operators. No retry cap discards a valid success event; Queue infrastructure is not required.
 
 #### Payment Expiry
 
 - Payment Expiry locks the Order and then its related Payment Attempts.
 - The deadline and current Order Status are rechecked after obtaining locks.
 - If a valid persisted success confirmation exists within the deadline, the Order is not expired.
-- Otherwise, the transaction cancels the Order, restores inventory exactly once, creates Cancellation Restoration records, and marks remaining Pending Payment Attempts as Failed with `failure_reason = order_expired`.
+- Otherwise, the transaction cancels the Order, creates one Cancellation Restoration for each Sales Deduction, and marks remaining Pending Payment Attempts as Failed with `failure_reason = order_expired`.
 - Automatic expiry uses `cancelled_by = NULL`.
 
 #### Order Status Transition
@@ -442,6 +482,7 @@ The following are approved locking principles. Exact global table-level lock ord
 
 - Inventory-sensitive operations use Pessimistic Row Locking.
 - Every Cart mutation locks the Parent Cart before processing Cart Items.
+- Active Cart creation/re-enabling locks the owning Customer User and reuses an existing Active Cart if one exists.
 - Checkout locks relevant Product and Category records and revalidates them.
 - Checkout locks the Customer User Row and selected Saved Address Row and revalidates them.
 - Order locking is used for cancellation, payment success, payment failure, payment expiry, and order status transitions.
@@ -532,7 +573,7 @@ Idempotency keys are required for operations where repeated requests could creat
 
 Rules:
 
-- For Checkout, a `409 PRICE_CHANGED` response leaves the key uncommitted. The Customer may resubmit the same Checkout intent with confirmed prices and the same key. After commit, that key replays the Order for the same intent; reusing it for a different Checkout intent returns `409 IDEMPOTENCY_CONFLICT`.
+- For Checkout, a `409 PRICE_CHANGED` response leaves the key uncommitted. After reviewing the latest price and version, the Customer may resubmit the same Checkout intent with the newly observed version(s) in `price_versions` and the same key. After commit, that key replays the Order for the same intent; reusing it for a different Checkout intent returns `409 IDEMPOTENCY_CONFLICT`.
 - For Manual Inventory Operations and Payment Attempt creation, the same key and payload returns the original committed result; using the same key with a different payload returns `409 IDEMPOTENCY_CONFLICT`.
 - A key must not be considered committed if the associated business transaction rolls back.
 
@@ -546,6 +587,7 @@ Rules:
 | POST | `/api/login` | Authenticate a user | Public |
 | POST | `/api/logout` | Log out the current user | Authenticated |
 | GET | `/api/me` | Retrieve current user profile and roles | Authenticated |
+| PATCH | `/api/me/account-country` | Update Customer Account Country | Customer |
 | PUT | `/api/users/{userId}/roles` | Assign or replace a user's roles | Admin |
 
 #### 7.2.2 Registration
@@ -584,6 +626,20 @@ Expected errors: `400`, `409` (duplicate email), `422`.
 
 The concrete authentication mechanism (e.g. Laravel Sanctum or JWT), token/session lifecycle, password reset, and email verification remain implementation/design decisions.
 
+`PATCH /api/me/account-country` request:
+
+```json
+{ "country": "Singapore" }
+```
+
+Rules:
+
+- Validate `country` against the supported country list.
+- Lock the Customer User and update Account Country plus its derived default currency in one database transaction.
+- Clear Active Cart Items in that transaction if and only if the derived default currency changes. A country change that leaves currency unchanged does not clear the Cart.
+- Notify the Customer after successful commit. Do not automatically modify Saved Addresses; a Saved Address whose country does not match Account Country is ineligible for Checkout.
+- Existing Orders and snapshots remain unchanged; no FX conversion occurs.
+
 #### 7.2.4 Role Assignment
 
 Request:
@@ -602,6 +658,7 @@ Rules:
 - `Admin + Manager` is an allowed combination.
 - `Staff + Viewer` is not permitted.
 - `Customer` cannot be combined with internal roles.
+- Other role combinations remain unspecified and must not be inferred by implementation.
 - The response returns the updated user's identifier, username, name, and roles.
 
 Expected errors: `401`, `403`, `404`, `422`.
@@ -618,19 +675,24 @@ Expected errors: `401`, `403`, `404`, `422`.
 | PUT | `/api/products/{productId}` | Update product information | Admin, Manager |
 | PATCH | `/api/products/{productId}/archive` | Archive a product | Admin, Manager |
 | PATCH | `/api/products/{productId}/reactivate` | Reactivate a product | Admin, Manager |
+| GET | `/api/products/{productId}/prices` | List Product Price records with role-based field visibility | All roles |
+| PUT | `/api/products/{productId}/prices/{currency}` | Create or update a currency price record | Admin, Manager |
 
 #### 7.3.2 Product Rules and Data Visibility
 
 - Admin and Manager may view SKU and Cost Price.
 - Staff and Viewer cannot view Cost Price.
 - Customer responses must not expose SKU or Cost Price.
-- Customers see only Active Products belonging to Active Categories.
+- Staff and Viewer can receive Selling Price but never Cost Price; Customer product responses include only the matching default-currency Selling Price.
+- For Customer requests to `GET /api/products/{productId}/prices`, return only the Product Price Record matching that Customer's Account Country-derived default currency. Never expose other currency records or Cost Price to Customers. Admin and Manager may view all supported currency records and Cost Price. Staff and Viewer may view Selling Price but never Cost Price, subject to the documented API authorization rules.
+- Customers see only Active Products belonging to Active Categories with a complete Product Price record matching the Account Country-derived default currency. Products without a matching record are hidden; there is no fallback price or conversion.
 - Active Products with zero available stock remain visible as Out of Stock.
-- Product creation accepts `name`, optional `description`, `category_id`, optional `sku`, `selling_price`, `cost_price`, and optional `image`.
+- Product creation accepts `name`, optional `description`, `category_id`, optional `sku`, zero or more currency-specific Product Price records, and optional `image`. A product may have no price record and remain Active.
 - SKU must be unique. It may be generated by the backend and may be modified by Admin/Manager.
 - A Product belongs to one Category. The Category must be Active when creating a Product or changing its Category.
 - Product creation does not accept stock quantity. Inventory is changed only through Inventory APIs.
 - Product status is managed through archive/reactivate operations.
+- Product Price records are managed independently by Admin and Manager. Each record's Selling Price and Cost Price use its single currency. Only Admin and Manager can view or manage Cost Price.
 - Archiving does not physically delete the Product, its stock/history, or existing Cart Items.
 - Reactivation is blocked if the Product's Category is Archived.
 - Archived Products may remain visible in an existing Customer Cart, but checkout is blocked until the affected Cart Item is removed.
@@ -676,11 +738,14 @@ Category rules:
 - Stock In, Stock Out, and manual Stock Adjustment require a reason.
 - Manual inventory operations require an idempotency key.
 - Stock must never become negative.
+- Stored transaction `quantity` is positive; `movement_direction` is `IN` or `OUT`. Stock In = IN, Stock Out = OUT, Sales Deduction = OUT, Cancellation Restoration = IN, and Stock Adjustment = IN or OUT. Backend converts positive/negative adjustment input to positive quantity and direction, and rejects zero. Database enforces positive quantity and valid direction; backend validates allowed type/direction combinations.
 - Inventory balance updates and their corresponding transaction records must commit or roll back together.
 - Completed transactions are immutable.
 - Reversal creates a new transaction and preserves the original transaction.
+- Reversal retains the original transaction type, has the same positive quantity and opposite direction, and links through `reversal_of_transaction_id`. A mandatory correction reason is stored. An original eligible manual transaction may have at most one reversal; a reversal cannot itself be reversed, and a reversal that would make stock negative is rejected.
 - Only eligible manual Stock In, Stock Out, and Stock Adjustment transactions may be reversed.
 - Sales Deduction and Cancellation Restoration cannot be manually reversed through this endpoint.
+- Sales Deduction is created only through Checkout; Cancellation Restoration only through successful Order Cancellation. Employees cannot manually create, modify, delete, or reverse them. Each Restoration links to its specific Sales Deduction; one Sales Deduction can have at most one Restoration, and an Order may have multiple pairs.
 - A manual transaction may be reversed only once. Reversal reason is required.
 - Customer has no access to Inventory APIs.
 
@@ -716,9 +781,15 @@ Request:
 ```json
 {
   "shipping_address_id": 301,
-  "idempotency_key": "client-generated-uuid"
+  "idempotency_key": "client-generated-uuid",
+  "price_versions": {
+    "4": 1,
+    "7": 3
+  }
 }
 ```
+
+Each `price_versions` key is a Product Price ID; its value is the `price_version` observed by the Customer.
 
 `shipping_address_id` is optional. If omitted, the backend uses the Customer's Default Saved Address.
 
@@ -726,14 +797,15 @@ Checkout rules:
 
 - The backend calculates prices, currency, and shipping fees. Customers cannot submit authoritative totals.
 - The backend revalidates Cart contents, Product and Category status, stock, current prices, currency, selected address ownership, and Country compatibility.
+- The backend returns the current `price_version` with relevant Cart/price information. Checkout submits the version observed by the Customer for each relevant Product Price record; it never accepts an authoritative price amount from the client.
 - The selected Shipping Address Country must match the Customer's Account Country.
 - The backend calculates the applicable shipping fee.
 - Archived Products or Categories block checkout until the affected Cart Items are removed.
 - Insufficient stock blocks checkout.
-- If a Product price has changed since the Cart was displayed, the API returns `409 PRICE_CHANGED`, identifying affected items with previous and current prices.
-- The Customer must explicitly confirm changed prices. Confirmation includes affected Product IDs and current selling prices.
-- A `409 PRICE_CHANGED` response does not commit the Checkout idempotency key. The Customer may confirm the changed prices and resubmit the same logical Checkout with the same key; `confirmed_prices` is a confirmation step within that Checkout intent, not a new business intent.
-- Before committing, the backend revalidates all relevant business data, including Cart contents, Product and Category status, stock, current prices and that `confirmed_prices` still match them, currency, and address ownership and eligibility. If a price changes again, another confirmation is required.
+- If the submitted version differs from the current database version, the API returns `409 PRICE_CHANGED` with the latest Selling Price and version for affected items.
+- After reviewing the latest Selling Price and version returned by `409 PRICE_CHANGED`, the Customer resubmits the same Checkout intent and Idempotency Key with the newly observed version(s) in `price_versions`; the backend uses its current database price and never trusts a client-submitted amount.
+- A `409 PRICE_CHANGED` response does not consume the Checkout idempotency key. The Customer resubmits with the same key and intent.
+- Before committing, the backend revalidates all relevant business data, including Cart contents, Product and Category status, stock, current price/version under Product Price row locks, currency, and address ownership and eligibility. If the price changes again, another confirmation is required.
 - Price confirmation does not commit the Checkout idempotency key until the Order is successfully created.
 - Successful checkout creates an Order with Order Status `Pending` and Payment Status `Unpaid`.
 - The payment deadline is 24 hours after successful Order creation. Retries do not extend it.
@@ -746,7 +818,7 @@ Checkout rules:
 
 Idempotency rules:
 
-- Same key and same Checkout intent, including its `confirmed_prices` confirmation step: return the original Order after commit, or continue Checkout if the key has not yet been committed.
+- Same key and same Checkout intent, including the observed-version confirmation step: return the original Order after commit, or continue Checkout if the key has not yet been committed.
 - Reusing a committed key for a different Checkout intent returns `409 IDEMPOTENCY_CONFLICT`.
 
 #### 7.5.3 Order List and Details
@@ -755,6 +827,7 @@ Idempotency rules:
 |---|---|---|---|
 | GET | `/api/orders` | List Orders | Admin, Manager, Staff, Viewer; Customer (own Orders only) |
 | GET | `/api/orders/{orderId}` | Retrieve Order details | Admin, Manager, Staff, Viewer; Customer (own Order only) |
+| GET | `/api/staff/orders/{orderId}/fulfilment` | Retrieve limited fulfilment information | Staff |
 
 Visibility rules:
 
@@ -765,6 +838,10 @@ Visibility rules:
 - Customer Order details may include their own Shipping Address snapshot, but must not expose SKU or Cost Price.
 - Order list responses do not include Shipping Address details for any role.
 - No Order response exposes Cost Price.
+- Staff access to fulfilment details is limited to the dedicated endpoint. Its response contains only Order ID and relevant Order Status, recipient name and phone, shipping address, and necessary Order Items, sourced from the immutable Order Address Snapshot. It excludes Customer Account Profile, Account Country, Email, and Saved Address list. This does not grant general Saved Address browsing or management. Viewer is denied even when the Order ID is known.
+- Admin and Manager may access address information through relevant Orders.
+
+The fulfilment endpoint applies Order access checks, returns only the listed fields, and does not expose a Customer profile or Saved Address resources. Viewer receives `403` (or the system's not-accessible response) and no address data.
 
 #### 7.5.4 Order Cancellation
 
@@ -779,10 +856,10 @@ Cancellation rules:
 - Viewer cannot cancel Orders.
 - Completed Orders cannot normally be cancelled.
 - Cancellation sets Order Status to `Cancelled` but does not change Payment Status. No automatic refund is issued.
-- Stock is restored exactly once, and a Cancellation Restoration Inventory Transaction is created.
-- The original Sales Deduction transaction is preserved and linked to the Cancellation Restoration.
+- Each Sales Deduction is restored by at most one Cancellation Restoration linked to that specific deduction; multiple pairs may exist for an Order.
+- The original Sales Deduction transactions are preserved and linked to their corresponding Cancellation Restoration records.
 - Automatic cancellation caused by payment expiry is a backend process, not a Customer-facing cancellation endpoint.
-- Cancellation is performed in one database transaction: lock Order, lock affected Inventory rows in ascending `inventory_id` order, restore stock, create Cancellation Restoration, and update Order status and attribution.
+- Cancellation is performed in one database transaction: lock Order, lock affected Inventory rows in ascending `inventory_id` order, restore each Sales Deduction once, create the corresponding Cancellation Restoration records, and update Order status and attribution.
 - Status guards and database uniqueness constraints prevent duplicate restoration.
 
 #### 7.5.5 Order Status Transition
@@ -856,10 +933,12 @@ Request:
 Rules:
 
 - A new attempt starts with status `Pending`.
+- The transaction locks the Order before checking or creating attempts. At most one Pending attempt may exist per Order; one with `success_confirmed_at` still blocks creation of another.
 - Each retry creates a new Payment Attempt; a terminal attempt is not reopened.
 - A retry is allowed while the original Order payment window remains valid and the Order is eligible for payment.
 - The 24-hour deadline is not extended by retries.
 - A cancelled, expired, or already-paid Order cannot accept another Payment Attempt.
+- Payment Failure locks Order before Attempt and rejects an attempt with `success_confirmed_at` already persisted. It changes a Pending attempt to Failed and updates aggregate Order Payment Status atomically; it does not cancel the Order or restore inventory.
 - Idempotency is scoped to the Order. Same key and same request replay the original result; same key with a different request returns `409 IDEMPOTENCY_CONFLICT`.
 
 #### 7.6.4 Simulate Payment Success
@@ -904,13 +983,14 @@ Precedence: `Paid` > `Pending` > `Failed` > `Unpaid`.
 
 #### 7.6.7 Payment Expiry
 
-Payment expiry is an automated backend operation, not a Customer API endpoint.
+Payment expiry is an automated backend operation, not a Customer API endpoint. A separate Laravel Scheduler Artisan Command runs every minute and scans eligible Orders past their original 24-hour deadline.
 
 - The payment deadline is fixed at Order creation plus 24 hours.
 - Expiry locks the Order before locking its Payment Attempts.
 - If a persisted `success_confirmed_at` exists and is at or before the deadline, the success event wins and payment finalization must complete.
-- If no qualifying success event exists when expiry takes effect, expiry wins: the Order is cancelled, stock is restored, a Cancellation Restoration transaction is created, and all still-Pending Payment Attempts are marked `Failed` with `failure_reason = order_expired`.
+- If no qualifying success event exists when expiry takes effect, expiry wins: in one transaction the Order is cancelled, stock is restored, Cancellation Restoration transactions are created, and all still-Pending Payment Attempts are marked `Failed` with `failure_reason = order_expired`. Failed processing can be retried by a later scan.
 - Automatic expiry sets `cancelled_by` to `NULL`.
+- Scheduler overlap prevention may be used, but database locks and idempotency provide correctness; Queue infrastructure is not required.
 - Payment success and expiry use the same Order → Payment Attempt lock order to serialize competing operations.
 - Expired Orders cannot accept further Payment Attempts.
 
@@ -940,12 +1020,15 @@ Expected payment conflicts include `409 ORDER_EXPIRED`, `ORDER_CANCELLED`, `ORDE
 - Shipping Address Country is distinct from Account Country. For checkout, the selected Shipping Address Country must match the Customer's Account Country.
 - Customers may select an eligible Saved Address at checkout. If no address is specified, checkout uses the Default Saved Address.
 - Setting an address as Default automatically demotes the previous Default Address.
+- Default Address changes lock the Customer User and unset the old Default and set the new one in a single transaction after ownership validation.
 - Creating a new address does not automatically make it Default.
 - A Customer must designate another Saved Address as Default before deleting the current Default Address.
 - The system does not automatically select a replacement Default Address.
 - If only one address exists, the Customer must add another address and designate it as Default before deleting the current Default Address.
 - Updating or deleting a Saved Address must not alter historical Order Address snapshots.
-- Checkout requires a valid Default Address when no alternative address is explicitly selected.
+- Checkout always requires at least one valid Saved Address and a valid designated Default Address, even if another eligible Saved Address is selected. The Default is preselected. If the Default Address country does not match Account Country, Checkout is blocked until it is corrected or replaced. Selecting an alternative cannot bypass this requirement.
+- Deleting the current Default requires another valid Default to be designated first.
+- Account Country changes do not automatically modify Saved Addresses. A Saved Address whose country no longer matches Account Country is ineligible for Checkout. Existing Orders retain their snapshots.
 
 Admin, Manager, and Staff may access an address only through a relevant Order when needed for order operations. They do not receive general Saved Address browsing or CRUD access. Viewer must never receive Shipping Address details, including through Order viewing.
 
@@ -958,7 +1041,7 @@ Expected errors include `401`, `403`, `404 ADDRESS_NOT_FOUND`, `409 DEFAULT_ADDR
 - Order creation deducts stock immediately; Cart contents do not reserve stock.
 - Order Item prices and Product information required for historical display are snapshots.
 - Shipping Address, currency, and shipping fee are snapshotted at checkout.
-- Cancelling an eligible Order restores stock once through Cancellation Restoration transactions. It does not delete or rewrite original Sales Deduction transactions.
+- Cancelling an eligible Order creates at most one Cancellation Restoration per Sales Deduction; an Order may have multiple deduction/restoration pairs. It does not delete or rewrite original Sales Deduction transactions.
 - Payment failure does not cancel an Order or restore stock.
 - Payment expiry cancels an eligible Order and restores stock.
 - Payment success changes Payment Status only. Admin/Manager separately advances Order Status to `Processing`.
@@ -983,6 +1066,15 @@ Initial fixed shipping fees per Order:
 | United States | USD 10 |
 
 The backend derives currency from Account Country and calculates shipping fees. Historical Orders retain their original currency and shipping-fee snapshots.
+
+Product Catalogue filtering requires Active Product, Active Category, and a
+complete Product Price record matching the Customer's default currency. There
+is no fallback price or conversion. Product Price records support MYR, SGD, and
+USD; a Product may have no record for a currency or no records at all.
+Account Country changes use `PATCH /api/me/account-country`; the Customer User
+is locked and country/default-currency update is atomic. Active Cart Items are
+cleared only if default currency changes, and the Customer is notified after
+commit. Saved Addresses are not automatically changed.
 
 Discounts, taxes, coupons, and foreign-exchange conversion are outside the current MVP scope.
 
@@ -1009,7 +1101,6 @@ This API overview records the approved business-level contracts. It does not fin
 - The final common error-response envelope and exhaustive field-level validation messages.
 - Exact SKU generation format.
 - Product image storage and upload implementation.
-- Product pricing strategy across countries and currencies.
 - Monetary rounding rules and other low-level serialization details.
 
 These items should be decided during implementation or a later technical-design pass without changing the approved business rules above.
