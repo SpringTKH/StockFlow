@@ -36,6 +36,41 @@ combinations remain unspecified.
 products, inventory, and orders; permissions beyond the confirmed role
 combinations and functions remain unspecified.
 
+### Role Management
+
+StockFlow uses Role-Based Access Control (RBAC) to control user access to
+system features and data. The supported roles are Admin, Manager, Staff,
+Viewer, and Customer.
+
+#### Confirmed Requirements
+
+- Only Admin may assign or replace user roles. Manager, Staff, Viewer, and
+Customer may not assign or replace roles. Manager has no Role Management
+privileges.
+- Role assignment and replacement must be enforced by the backend.
+- Customer registration automatically assigns the Customer role. Customers
+cannot select or assign internal roles during registration.
+- Role assignment does not grant permissions beyond those defined for the
+assigned role.
+- Existing role-combination constraints remain in effect: Customer cannot be
+combined with an internal role; Admin and Manager may be held simultaneously;
+Staff and Viewer cannot be held simultaneously. Other combinations remain
+unspecified.
+
+Role assignment and replacement are distinct from complete internal account
+administration. Complete internal account provisioning, internal account
+activation/deactivation, account deletion, password recovery, and other
+account lifecycle workflows are outside the confirmed MVP requirements unless
+separately approved.
+
+#### Open Questions
+
+- How role changes affect existing authenticated sessions.
+- Whether an Admin may replace their own role.
+- Whether the system must prevent removal or replacement of the last remaining
+Admin.
+- Detailed internal account provisioning and administration workflows.
+
 ## 3. Confirmed Functional Requirements
 
 ### Customer and order functions
