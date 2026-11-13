@@ -203,8 +203,9 @@ Phase 2 fails, the marker is preserved and the attempt remains Pending; a
 separate every-minute Laravel Scheduler Artisan Command retries the same
 idempotent Phase 2 process. No finite retry cap discards a valid success event;
 persistent invariant failures are retained and logged/alerted. Payment Expiry is
-a separate every-minute Artisan Command and honors a valid success marker at or
-before deadline. Queue infrastructure is not required. Aggregation follows Paid
+a separate every-minute Artisan Command and honors a successful payment only
+when `success_confirmed_at < payment_deadline`. Queue infrastructure is not
+required. Aggregation follows Paid
 > Pending > Failed > Unpaid.
 
 ### 2.12 Saved Address
@@ -575,7 +576,7 @@ Foreign keys establish valid references, but they cannot enforce every confirmed
 - Enforce Idempotency Key payload comparison and replay behaviour. The same committed Manual Inventory Operation or Checkout Key with a different request payload must be rejected; the same Key and payload returns the original result.
 - Validate that `restores_transaction_id` references a Sales Deduction for the same Order and Inventory. Ordinary foreign keys cannot enforce the source transaction type, matching Order, or matching Inventory.
 - Make payment success, payment-expiry cancellation, cancellation restoration, and their related Inventory Transactions concurrency-safe and idempotent so each Sales Deduction is restored at most once by its linked Cancellation Restoration; an Order may have multiple such pairs. Payment Success uses the approved two-phase persistence design, and expiry changes remaining Pending Payment Attempts to Failed with `failure_reason = order_expired`.
-- Recover a persisted `success_confirmed_at` with the separate every-minute Payment Finalization Recovery command. Payment Expiry is a separate every-minute command; it must honor a valid success marker at or before deadline. Temporary failures retain the marker for retry.
+- Recover a persisted `success_confirmed_at` with the separate every-minute Payment Finalization Recovery command. Payment Expiry is a separate every-minute command; a successful payment qualifies only when `success_confirmed_at < payment_deadline` (before deadline). Temporary failures retain the marker for retry.
 - Enforce normal Order status transitions and the condition that Processing starts only after payment is Paid.
 - Enforce cancellation permissions and the mandatory cancellation reason where applicable.
 - Enforce the filtered rules for one Active Cart per User, unique Active Category names, and at most one Default Address per User using the documented generated-column and UNIQUE-index strategy.
