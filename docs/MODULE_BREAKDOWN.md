@@ -3,7 +3,7 @@
 **Status:** Approved conceptual architecture baseline
 **Scope:** Logical module responsibilities and ownership; no application or persistence implementation is specified here.
 
-This document uses [REQUIREMENTS.md](./REQUIREMENTS.md) as the authority for confirmed business behavior. API details and persistence techniques appearing in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) remain draft unless separately approved.
+This document uses [REQUIREMENTS.md](./REQUIREMENTS.md) as the authority for confirmed business behavior. The six approved Task 2.5 schema reviews and approved transaction/locking decisions recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) are authoritative; other draft API details remain unapproved unless separately confirmed.
 
 ## 1. Module Responsibility Matrix
 
@@ -16,6 +16,7 @@ This document uses [REQUIREMENTS.md](./REQUIREMENTS.md) as the authority for con
 - **Dependencies:** Other modules may consume actor identity and role/country context; Identity & Access does not own their business rules.
 - **Must not control:** Product, Inventory, Cart, Order, Payment Attempt, or saved-address lifecycle and state.
 - **Security boundary:** Registration automatically assigns Customer and cannot select an internal role. Only Admin may assign or replace user roles; Manager, Staff, Viewer, and Customer may not. Customers cannot be combined with internal roles; Admin + Manager is permitted; Staff + Viewer is prohibited. Other role combinations remain unspecified and are Open Questions; no additional combinations are inferred or approved. How role changes affect existing sessions, whether Admin may replace their own role, and protection of the last remaining Admin remain Open Questions. Authentication/session mechanism, complete internal account provisioning, and account lifecycle administration remain open/deferred. No further internal account-management permissions are implied.
+- **Currency Master Data:** Currency is system-level reference data maintained through system configuration, rather than owned by a business module. Identity & Access owns the Customer Account Country context and its mapping to the default currency.
 
 ### 1.2 Product & Category
 
@@ -42,7 +43,7 @@ Product & Category must not directly access or modify Inventory's internal persi
 ### 1.4 Cart
 
 - **Purpose:** Own a Customer's mutable purchase intent before order submission.
-- **Responsibilities and owned rules:** Cart and Cart Item management, quantity changes, item removal, and cart clearing. A draft database design describes at most one active Cart per Customer; this is not elevated to a confirmed business requirement here.
+- **Responsibilities and owned rules:** Cart and Cart Item management, quantity changes, item removal, and cart clearing. A Customer may have multiple historical Carts but at most one Active Cart. Successful Checkout removes only the Cart Items it consumes and keeps the Cart Active; failed Checkout preserves the Cart, and replay does not clear items added after the original Checkout.
 - **Data owned:** Cart and Cart Items.
 - **Information/operations exposed:** The Customer's cart contents as purchase intent for Checkout.
 - **Dependencies:** Identity & Access for Customer identity; may refer to Product identity for display. It does not reserve stock or lock prices.
@@ -53,23 +54,23 @@ Product & Category must not directly access or modify Inventory's internal persi
 
 - **Purpose:** Own Orders and their lifecycle, including the durable record of what was purchased.
 - **Responsibilities and owned rules:** Create Orders and Order Items; preserve price, currency, fee, and address snapshots; Order ownership/read boundaries; Order Status transitions; cancellation eligibility and reason requirements.
-- **Data owned:** Orders, Order Items, Order Status, and Order snapshots. **Aggregate Order Payment Status is the approved architecture proposal direction for Order Management ownership**, but its final contract with Payment Simulation remains pending reconciliation with the draft System Design. Order Status and Aggregate Order Payment Status are separate concepts.
+- **Data owned:** Orders, Order Items, Order Status, Order snapshots, Checkout Idempotency records, and aggregate Order Payment Status. Checkout Idempotency records retain the Customer-scoped intent fingerprint after `409 PRICE_CHANGED` and are associated with the Order after successful Checkout. Order Status, aggregate Order Payment Status, and Payment Attempt Status are separate concepts.
 - **Information/operations exposed:** Owner-controlled Order creation and Order lifecycle operations; order views filtered for the caller; order context needed by payment and fulfilment workflows.
-- **Dependencies:** Checkout coordinates creation; Product & Category provides validated purchase prices/product state; Shipping Address provides eligibility and selected address data; Inventory provides deduction/restoration operations; Payment Simulation provides Payment Attempt outcome information under the pending aggregate-status contract.
+- **Dependencies:** Checkout coordinates creation and idempotency behavior; Product & Category provides validated purchase prices/product state; Shipping Address provides eligibility and selected address data; Inventory provides deduction/restoration operations; Payment Simulation provides attempt outcomes for Order Management to update aggregate Payment Status.
 - **Must not control:** Current Product Price records; stock balances or Inventory Transactions; Payment Attempt records; reusable Saved Address lifecycle; Cart state.
-- **Security boundary:** Customers see only their own full Orders and can cancel only their own Pending Orders. Admin/Manager can view Orders and advance permitted statuses. Staff can view and cancel eligible Orders but cannot advance status. Viewer sees basic information/status only, not additional Customer personal information or Shipping Addresses.
+- **Security boundary:** Customers see only their own full Orders and can cancel only their own Pending Orders with a reason. Admin/Manager can view Orders and advance permitted statuses. Staff can view and cancel eligible Orders with a reason but cannot advance status. Viewer sees basic information/status only, not additional Customer personal information or Shipping Addresses.
 
-**Status distinction:** Order Management owns Order Status and is the proposed owner of Aggregate Order Payment Status. Payment Attempt Status is owned by Payment Simulation. These three statuses describe different things and must not be treated as interchangeable; the Aggregate Order Payment Status interaction contract with Payment Simulation remains pending.
+**Status distinction:** Order Management owns Order Status and aggregate Order Payment Status. Payment Attempt Status is owned by Payment Simulation. These three statuses describe different things and must not be treated as interchangeable; attempt outcomes and aggregate-status updates are coordinated atomically.
 
 ### 1.6 Payment Simulation
 
 - **Purpose:** Simulate payment outcomes without a real gateway or money transfer.
-- **Responsibilities and owned rules:** Create and record Payment Attempts, retry behavior, attempt outcomes, and payment eligibility within the original payment window.
+- **Responsibilities and owned rules:** Create and record Payment Attempts, retry behavior, attempt outcomes, and payment eligibility within the original payment window. Payment qualifies only when `success_confirmed_at < payment_deadline`.
 - **Data owned:** Payment Attempts, including **Payment Attempt Status** and attempt timestamps.
-- **Information/operations exposed:** Owner-controlled attempt creation, simulated success/failure, retry, and Payment Attempt Status/outcome information to authorized callers and cooperating workflows.
-- **Dependencies:** Order Management supplies Order ownership, status, and eligibility context. Payment outcomes inform the aggregate Order Payment Status contract; Order Management owns Order Status.
-- **Must not control:** Order creation, Order Status progression, Aggregate Order Payment Status ownership (proposed for Order Management), inventory movements, Order cancellation/restoration rules, or product prices.
-- **Security boundary:** A Customer can operate on payment attempts only for their own eligible Order. Viewer and internal-role access to Payment Simulation endpoints and Payment Attempt details are not fully established by Requirements; the draft API excludes Viewer, and the final visibility policy requires confirmation. Payment success leaves Order Status Pending; it does not begin processing.
+- **Information/operations exposed:** Owner-controlled attempt creation, simulated success/failure, retry, and Payment Attempt Status/outcome information. Customers may view attempts for their own Orders; Admin, Manager, and Staff may view attempts across Orders; Viewer cannot view attempts.
+- **Dependencies:** Order Management supplies Order ownership, status, and eligibility context. A coordinated transaction locks the Order before the Attempt and updates the Payment Attempt under Payment Simulation ownership and aggregate status under Order Management ownership.
+- **Must not control:** Order creation, Order Status progression, aggregate Order Payment Status ownership, inventory movements, Order cancellation/restoration rules, or product prices.
+- **Security boundary:** A Customer can operate on payment attempts only for their own eligible Order. Customers see their own attempts; Admin, Manager, and Staff may view attempts across Orders; Viewer cannot view attempts. Payment success leaves Order Status Pending; it does not begin processing.
 
 ### 1.7 Shipping Address
 
@@ -91,14 +92,15 @@ The application workflow layer coordinates specific cross-module use cases. It i
 - Coordinates Customer/Cart, Product & Category, Shipping Address, Inventory, and Order Management validation and operations.
 - Calls each owner for that owner's rule and state change.
 - Does not own Product, Inventory, Address, Order, Payment Attempt, or Cart data.
-- Must preserve the all-or-nothing Checkout business invariant: no Order without its required stock deduction and no stock deduction without a successfully created Order. The mechanism enforcing this across owners remains pending.
+- Must preserve the all-or-nothing successful Checkout business invariant: no Order without its required stock deduction and no stock deduction without a successfully created Order. The approved implementation boundary is one MySQL transaction containing the Order, Order Items, deductions, snapshots, consumed Cart Item deletions, and Checkout Idempotency association.
 - Coordinates `409 PRICE_CHANGED` confirmation and same-key retry behavior without trusting a client-submitted price amount.
+- Ensures the Customer-scoped Checkout Idempotency binding survives `409 PRICE_CHANGED`; a successful replay returns the original Order and does not clear Cart Items added afterward.
 
 ### Cancellation and Expiry Coordination
 
 Order Management owns cancellation eligibility and Order Status; Inventory owns restoration; Payment Simulation owns Payment Attempts. A focused cancellation/expiry workflow may coordinate these owners so the Order cancellation and all per-Sales-Deduction restorations form one non-partial, idempotent business outcome. Payment expiry also coordinates with Payment Simulation so a success/expiry race is handled safely.
 
-This describes a responsibility boundary, not a selected transaction, scheduler, event, lock, or messaging implementation. The exact mechanism remains pending.
+The approved cancellation and expiry design uses a MySQL transaction, Order-before-Payment-Attempt locking where applicable, deterministic Inventory lock ordering, and idempotent per-Sales-Deduction restoration. Payment expiry and Payment Finalization Recovery use separate every-minute scheduler commands. These are approved design decisions, not claims of implementation.
 
 ## 3. Data Ownership Matrix
 
@@ -108,10 +110,10 @@ This describes a responsibility boundary, not a selected transaction, scheduler,
 | Products, Categories, SKU, Product Prices, and `price_version` | Product & Category | Owns current product data and price; never owns stock. |
 | Stock balances and Inventory Transactions | Inventory | Includes Sales Deductions and per-deduction Cancellation Restorations. |
 | Cart and Cart Items | Cart | Purchase intent only; no stock reservation or price lock. |
-| Orders, Order Items, Order Status, and Order snapshots | Order Management | Includes historical price, currency, shipping-fee, and address snapshots. |
+| Orders, Order Items, Checkout Idempotency, Order Status, aggregate Order Payment Status, and Order snapshots | Order Management | Includes historical price, currency, shipping-fee, and address snapshots. |
 | Payment Attempts and Payment Attempt Status | Payment Simulation | Attempt-level record and status; distinct from Aggregate Order Payment Status and Order Status. |
 | Saved Addresses | Shipping Address | Reusable Customer-owned addresses; distinct from Order snapshots. |
-| Aggregate Order Payment Status and Order Status | Order Management | Aggregate Order Payment Status ownership is the approved proposal direction; its Payment Simulation interaction contract remains pending reconciliation with draft System Design. Order Status is a separate lifecycle concept. |
+| Aggregate Order Payment Status and Order Status | Order Management | Payment Simulation owns Payment Attempt outcomes and coordinates aggregate updates with Order Management. Order Status is a separate lifecycle concept. |
 
 ## 4. Module Dependency Rules
 
@@ -140,7 +142,7 @@ flowchart LR
     INV -. stock validation and movement .-> WF
     WF -. request owner-controlled Order creation .-> ORD
     ORD -. Order context / status .-> PAY
-    PAY -. attempt outcome; aggregate status contract pending .-> ORD
+    PAY -. attempt outcome for aggregate status update .-> ORD
     WF -. cancellation or expiry coordination .-> INV
     WF -. cancellation or expiry coordination .-> ORD
     WF -. expiry coordination .-> PAY
@@ -158,8 +160,9 @@ flowchart LR
 - Viewer order access is limited to basic information and status and does not disclose additional Customer personal information or address data.
 - Staff fulfilment access is scoped to a relevant Order and necessary delivery information from the immutable Order snapshot; it does not grant Saved Address browsing or Customer profile access.
 - Only Admin/Manager may view Cost Price. Customer Selling Price visibility is limited to the Account Country-derived default currency record; other currency records are not exposed.
+- Customers may view Payment Attempts only for their own Orders. Admin, Manager, and Staff may view Payment Attempts across Orders; Viewer cannot view them.
 - Staff/Viewer Cost Price access is prohibited. Customer SKU access is prohibited. Staff/Viewer SKU visibility remains an open question.
 - Product and Inventory operations must enforce the role-specific permissions in Requirements. System-generated inventory movements cannot be directly manipulated by employees.
-- Do not infer permissions beyond the confirmed requirements. Internal Payment Simulation/Payment Attempt permissions and unspecified role combinations remain Open Questions; no additional role combinations are inferred or approved.
+- Do not infer permissions beyond the confirmed requirements. Unspecified role combinations remain Open Questions; no additional role combinations are inferred or approved.
 
 See [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) for architecture principles and pending decisions, and [SYSTEM_WORKFLOW.md](./SYSTEM_WORKFLOW.md) for actor and transition details.

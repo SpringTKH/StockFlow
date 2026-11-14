@@ -52,6 +52,8 @@ privileges.
 cannot select or assign internal roles during registration.
 - Role assignment does not grant permissions beyond those defined for the
 assigned role.
+- The supported Role reference data is seeded idempotently; repeated seeding
+must not create duplicate roles.
 - Existing role-combination constraints remain in effect: Customer cannot be
 combined with an internal role; Admin and Manager may be held simultaneously;
 Staff and Viewer cannot be held simultaneously. Other combinations remain
@@ -79,6 +81,14 @@ Admin.
 - Customers can browse active products, including products with zero stock.
 - Customers can manage their shopping cart by changing item quantities,
 removing individual items, and clearing the cart.
+- A Customer may have multiple historical Carts but at most one Active Cart.
+Successful Checkout removes only the Cart Items consumed by that Checkout and
+keeps the Cart Active for reuse.
+- Cart Item quantity must be a positive whole number; any upper quantity limit
+remains unspecified.
+- Failed Checkout preserves the Cart and its Cart Items. Replaying a successful
+Checkout returns the original Order without clearing Cart Items again, including
+items added to the Active Cart after that Order was created.
 - Customers can place orders only when product availability and stock have
 been validated by the backend.
 - During checkout, the backend revalidates product availability, current stock,
@@ -91,9 +101,15 @@ Cancelled orders, including item details, amounts, order status, and payment sta
 orders but cannot update order statuses. Customers can view only their own orders and can cancel their own Pending orders under the confirmed cancellation rules. Viewer can view basic information and statuses for all orders, but cannot create, cancel, or update orders; cannot view Customer Shipping Addresses; and gains no additional Customer Personal Information through order viewing.
 - Normal order status progression is Pending to Processing to Completed.
 Statuses cannot be skipped; Pending cannot transition directly to Completed. Admin and Manager may move a Pending order to Processing only after its Payment Status is Paid and they confirm processing is starting. They may move a Processing order to Completed after processing and delivery are complete and they confirm completion. A Completed order cannot return to Processing. Cancelled is a separate terminal status. Cancellation permissions and restrictions are defined in the Cancellation rules below.
-- Customers can cancel their own Pending orders.
+- Customers can cancel their own Pending orders and must provide a cancellation
+reason.
 - Admin, Manager, and Staff can cancel Pending and Processing orders and must
 provide a cancellation reason.
+- Customers may view Payment Attempts for their own Orders only. Admin,
+Manager, and Staff may view Payment Attempts across Orders according to their
+internal access. Viewer cannot view Payment Attempts. Customer responses may
+include only the attempt identifier, method, status, applicable timestamps, and
+failure reason; they must not expose credentials or internal diagnostic data.
 - Customers cannot directly modify an order after successful creation,
 including its products, quantities, or shipping address. To change order details, the original order must be cancelled and a new order created; the new order undergoes stock and current-price validation and receives its own price and shipping-address snapshots.
 - Customers can register without a Shipping Address, browse products, and
@@ -139,23 +155,38 @@ Historical orders and inventory transaction records are preserved, and archiving
 
 ### Product identification, categories, images, and cost data (Questions 31–38)
 
-- The system automatically generates a unique SKU when a product is created.
-Admin and Manager can modify the SKU during creation or afterward. SKU must remain unique across products and does not change automatically when the product name or selling price changes. Staff and Viewer cannot modify SKUs.
+- SKU is required when creating a Product. Admin and Manager must provide it;
+the system does not generate it automatically.
+- SKU must be globally unique and is immutable after Product creation. Admin and
+Manager cannot modify an existing Product's SKU.
+- SKU uses `VARCHAR(64)` and uniqueness comparison is case-insensitive.
+Specific SKU format and validation rules remain open.
+- An archived Product retains its SKU, and that SKU cannot be reassigned to
+another Product.
 - Each product belongs to exactly one category; a category can contain
 multiple products. Admin and Manager can create, modify, and manage categories, including archiving and reactivating them.
+- Active Category names are unique case-insensitively and accent-sensitively
+after trimming leading and trailing whitespace. Archived names may be reused;
+reactivation must reject a conflict.
+- Products and Categories are Active by default.
 - Categories are archived rather than permanently deleted. Existing products
 retain their category association, and archived categories cannot be assigned to new products.
 - A product can have at most one image. Admin and Manager can upload or replace
 it. Images are optional; a product without an image can still be created, and a default placeholder image is displayed when no product image exists.
+- Optional `image_reference` stores a Storage Key or relative path. The
+proposed `VARCHAR(512)` length is not approved; image formats, size limits,
+and storage mechanics remain open.
 - Each Product may have zero or more independent Product Price Records, each
 for one supported currency and containing both Selling Price and Cost Price in
 the same currency. A Product may be created without a price record and may
-remain Active. The `(product_id, currency)` pair is unique. Only Admin and
+remain Active. The `(product_id, currency_code)` pair is unique. Only Admin and
 Manager can view or manage Cost Price; Staff, Viewer, and Customers cannot
 access it. Cost Price is the current reference cost, not necessarily the cost
 paid on a particular supplier invoice. FIFO, Weighted Average Cost, full
 inventory valuation, and complete accounting/profit functionality are outside
 the MVP.
+- Selling Price and Cost Price use nonnegative `DECIMAL(12,2)` values; zero is
+allowed.
 
 ### Product catalogue and category rules (Questions 51–56)
 
@@ -232,6 +263,10 @@ the Product Catalogue or Checkout. The system determines and consistently applie
 Country-to-Currency mapping. The currently supported countries each have one
 default currency; do not assume every Country has only one possible currency in
 general.
+- Account Country is stored as nullable `CHAR(2)` ISO alpha-2. Saved Address
+and Order Address Snapshot country values use `CHAR(2)` ISO alpha-2; Currency
+codes use `CHAR(3)`. Whether API inputs use country names or alpha-2 codes
+remains undecided.
 - A Customer Catalogue displays a Product only if the Product and its Category
 are Active and the Product has a complete Product Price Record matching the
 Customer's default currency. A Product without a matching currency record is
@@ -242,9 +277,16 @@ Customers cannot access it.
 ### Product Price Version and Checkout Confirmation
 
 - Each Product Price Record has its own `price_version`, initially `1`.
-- Every actual Selling Price modification increments that record's version,
-including restoring a prior Selling Price. Cost Price changes do not increment
-the version. Changes to one currency record do not affect other currency records.
+- Product Price Selling Price and Cost Price must be nonnegative; zero is
+valid. Monetary values use `DECIMAL(12,2)`.
+- Each Product/Currency combination with a current price has exactly one
+current Product Price Record, updated in place when its values change. A
+Product need not have a record for every supported currency. No separate Price
+History entity or table is introduced in the MVP.
+- Every actual Selling Price change increments that record's `price_version`
+by exactly one, including changing the price back to a previously used value.
+Cost Price changes and other Product Price field changes do not increment it.
+Changes to one currency record do not affect other currency records.
 - The backend returns the current version with relevant Customer Cart/price
 information. Checkout submits the version the Customer saw and compares it with
 the current database version.
@@ -254,12 +296,39 @@ same Checkout intent and Idempotency Key with the newly observed version(s).
 The backend always reads the authoritative amount from the database and never
 trusts a client-submitted price amount.
 - Confirmation uses the same Checkout Idempotency Key and same Checkout intent.
-A `409 PRICE_CHANGED` does not consume the key. Checkout revalidates version and
-current price while holding the required Product Price row locks. Price changes
-and their version increments are atomic.
-- No separate price-confirmation token or price-history entity is introduced.
-The Order Item retains the historical unit-price and currency snapshot; no
-price-version snapshot is required.
+A `409 PRICE_CHANGED` does not complete Checkout or consume the key. The key
+remains bound to its Checkout Intent Fingerprint so the Customer can retry with
+the same key and updated observed price versions. Checkout revalidates version
+and current price while holding the required Product Price row locks. Price
+changes and their version increments are atomic.
+- Cart Items are purchase intent, not permanent price snapshots. A successfully
+created Order Item retains the actual purchased `unit_price_snapshot` and
+currency; later Product Price updates do not alter it. No price-version
+snapshot or separate price-confirmation token is required.
+- Each Order Item preserves the Product SKU at purchase in required
+`sku_snapshot VARCHAR(64)`, without changing customer-facing SKU visibility.
+
+#### Checkout Idempotency and Same Intent
+
+- Each Customer-scoped Idempotency Key is bound to a Checkout Intent
+Fingerprint containing the authenticated Customer ID, Cart Item/Product IDs,
+quantities, selected Shipping Address ID, and other inputs that affect the
+resulting Order.
+- The key is stored as `VARCHAR(128) NOT NULL`; its server-computed SHA-256
+fingerprint is stored as `BINARY(32)`. Checkout Idempotency records are
+permanently retained for the MVP. Exact canonical serialization remains
+deferred.
+- The fingerprint excludes `price_versions` and client-submitted price
+amounts. A price-version change therefore does not change the intent.
+- Reusing the same key with the same fingerprint and updated observed price
+versions may continue Checkout. Reusing the key with a different fingerprint
+is rejected with `409 IDEMPOTENCY_CONFLICT`; changes to Cart Items, quantities,
+the selected address, or other order-affecting inputs require a new key.
+- A `409 PRICE_CHANGED` leaves the key-to-fingerprint binding available for
+retry but does not associate it with a completed Order.
+- After successful Checkout, the idempotency record is associated with the
+resulting Order. Replaying a successful request returns that Order without
+repeating Checkout effects or clearing later Cart Items.
 #### Account Country changes (Questions 61–64)
 
 - **Q61 — Customer Country Modification:** Customers may change their Account
@@ -278,6 +347,8 @@ currency changes does the transaction clear Active Cart Items. The Customer is
 notified after commit. Existing Orders and snapshots remain unchanged; the
 Default Shipping Address is not automatically modified and no FX conversion
 occurs.
+- The example country name is illustrative only and does not approve the API
+input representation. Stored Account Country remains ISO alpha-2 `CHAR(2)`.
 
 ### Shipping destination and address rules (Questions 65–73)
 
@@ -395,6 +466,9 @@ Pending attempt with `success_confirmed_at` still blocks another. Failed attempt
 may be retried without a fixed count while the Order remains eligible within its
 original payment period. Payment Failure cannot mark an attempt Failed after its
 success marker is persisted.
+- A Payment Attempt stores a required `method VARCHAR(32)` and
+`idempotency_key VARCHAR(128)`. Keys are compared case-sensitively and unique
+within their Order. Do not infer allowed Method Code values.
 - Payment Success uses two transactions. Phase 1 locks Order before Attempt,
 validates eligibility/deadline, stores server-generated `success_confirmed_at`,
 and commits. Phase 2 separately locks Order before Attempt, finalizes the attempt
@@ -406,7 +480,7 @@ simulating success again.
 uses the original order creation timestamp. Failures and retries do not reset or extend the deadline.
 - If payment has not succeeded within 24 hours, the order is automatically
 cancelled. The customer cannot continue payment attempts against that order.
-- Cancellation does not change payment status or automatically issue a refund.
+- Order cancellation alone does not change aggregate Payment Status or issue a refund. Payment Expiry separately changes remaining Pending Payment Attempts to Failed and updates aggregate Order Payment Status in the same transaction; any resulting aggregate change follows from those attempt transitions. A successful Paid outcome remains Paid, and an Order with no attempts remains Unpaid.
 - Expiry cancellation creates at most one Cancellation Restoration for each
 Sales Deduction, linked to that deduction; an Order may have multiple such
 pairs. Restoration processing is idempotent. Expiry cancellation and payment
@@ -424,8 +498,9 @@ invariant failures retain the successful event and are logged/alerted to
 internal operators. No finite retry cap discards a valid success event.
 - Payment Expiry scans Orders past their original 24-hour deadline that are
 eligible for expiry. It locks Order first and then related Payment Attempts. If a
-valid success marker exists at or before the deadline, the Order is not expired
-and Recovery completes finalization. Otherwise the Order is automatically
+valid success marker exists strictly before the deadline, the Order is not
+expired and Recovery completes finalization. A marker at or after the deadline
+does not qualify. Otherwise the Order is automatically
 cancelled, remaining Pending attempts become Failed with
 `failure_reason = order_expired`, stock is restored, and Cancellation Restoration
 records are created. These expiry cancellation changes occur in one transaction
@@ -507,8 +582,8 @@ OUT. Adjustment input may be positive or negative; the backend stores a
 positive quantity and corresponding direction. Zero adjustment is rejected.
 IN increases stock and OUT decreases stock. Database constraints enforce
 positive quantity and valid direction; the backend validates allowed
-transaction-type/direction combinations. Physical quantity type and precision
-remain undecided.
+transaction-type/direction combinations. Stored quantities are whole units;
+their approved physical type is documented in Database Design.
 
 ### Permissions
 
@@ -536,8 +611,10 @@ Eligible manual Stock In, Stock Out, and Stock Adjustment transactions may be co
 the original record must be preserved. System-generated Sales Deduction and Cancellation Restoration transactions cannot be directly reversed; they are handled through their corresponding order business processes.
 - Each eligible original manual transaction can be reversed only once. A
 Reversal Transaction cannot itself be reversed. Further corrections must use a new Stock In, Stock Out, or Stock Adjustment transaction. Duplicate reversals must be prevented.
-- Every inventory transaction receives an automatically generated unique
-Reference Number. Users cannot modify it manually. A Reversal Transaction receives its own Reference Number and remains associated with the original transaction.
+- Every inventory transaction receives an automatically generated, globally
+unique and immutable Reference Number in the format
+`INV-YYYYMMDD-NNNNNN`. A Reversal Transaction receives its own Reference Number
+and remains associated with the original transaction.
 - A Reversal is not a sixth transaction type: it retains the original
 transaction type and links to the original through
 `reversal_of_transaction_id`. Its quantity equals the original quantity and its
@@ -584,9 +661,6 @@ No other non-functional targets (such as performance, availability, retention, a
 
 These remain recommendations only and are not confirmed business requirements.
 
-- Define explicit, atomic state transitions for order, payment, expiry, and
-cancellation operations to support the confirmed concurrency and per-Sales-
-Deduction restoration rules.
 - Consider consistent inventory transaction fields, such as Previous Stock,
 New Stock, Adjustment Quantity, Reason, Performed By, and Timestamp. These fields were suggested for Stock Adjustment and are not confirmed requirements.
 - Define the remaining role permissions for order management and any other
@@ -610,24 +684,30 @@ confirmed order status conditions? Third-party courier integration and customer 
 - Define how a simulated payment attempt is triggered and recorded. The
 confirmed business outcomes are that successful payment sets Payment Status to Paid, leaves Order Status Pending, and requires Admin / Manager confirmation to begin processing; expiry and payment success follow Q76.
 - Define any inventory transaction fields beyond the five confirmed types and
-their required order/cancellation associations. Additional fields remain unspecified; suggested adjustment fields remain recommendations.
-- Define transaction completion handling and the format or generation
-convention for unique Reference Numbers. Their uniqueness and automatic generation are confirmed.
+their required order/cancellation associations. `idempotency_key VARCHAR(128)`
+(globally unique when non-NULL), nullable `reason VARCHAR(500)`, and UTC
+`created_at DATETIME(6)` with no `updated_at` are approved; other fields,
+including historical inventory-cost representation, remain unspecified.
+- Define any additional transaction completion handling. Reference Number
+format, uniqueness, immutability, and automatic generation are confirmed; the
+generation mechanism must be concurrency-safe and must not use `COUNT(*) + 1`.
 - Define whether Reversal Transaction reasons use the same non-empty and
 non-whitespace validation as Stock In, Stock Out, and Stock Adjustment reasons; reason length and format are unspecified.
-- Define currency precision and rounding implementation for the confirmed
-currencies and fees.
+- Define any presentation or serialization rules beyond the approved exact
+decimal arithmetic and `DECIMAL(12,2)` monetary representation.
 - Define address validation formats or limits for the confirmed required
 fields.
-- Define SKU format and generation convention. Automatic unique generation
-and role-based modification are confirmed.
+- Define SKU format and validation rules; SKU is manually supplied at Product
+creation and is not generated or modifiable afterward.
 - Define Product Image file formats, size limits, and storage approach.
-- Define the implementation approach for unique names among Active Categories
-while allowing duplicate names among Archived Categories.
 - Define technical targets and implementation details for performance,
 availability, audit retention, accessibility, and supported environments; no numerical non-functional targets are confirmed.
 - Define privacy, account recovery, and session behavior for customer
 registration and login where needed for MVP workflows.
+- Exact Checkout Idempotency fingerprint canonical serialization, detailed
+concurrency handling, and behavior for failures before Order creation other
+than `409 PRICE_CHANGED` remain unresolved. The key and fingerprint storage
+formats and permanent MVP retention are approved.
 
 ### Deferred / out of current MVP scope
 
@@ -661,6 +741,9 @@ The initial supported countries and default currencies are:
 | United States | USD |
 
 Each supported country has one default currency in the MVP.
+Account Country and address country storage use `CHAR(2)` ISO alpha-2;
+currency codes use `CHAR(3)`. Country API input representation remains open.
+Role and Currency reference data must be seeded idempotently.
 
 ### Q76 — Payment Success vs. 24-Hour Expiry
 
@@ -668,6 +751,7 @@ Each supported country has one default currency in the MVP.
 
 - If payment is confirmed successful before the 24-hour deadline, the order
 remains valid and Payment Status becomes `Paid`.
+- A success at or after the deadline does not qualify; equality does not win.
 - Once the 24-hour deadline has been reached and expiry has taken effect,
 automatic cancellation takes priority.
 - Expired orders cannot accept further payment attempts.
