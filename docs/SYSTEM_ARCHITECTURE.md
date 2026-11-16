@@ -25,12 +25,18 @@ StockFlow uses a **Modular Monolith**: one application with internal business-mo
 The approved conceptual architecture consists of:
 
 - One React presentation application.
-- One Laravel API application.
+- One API-only Laravel backend application.
 - One shared MySQL database with logical module data ownership boundaries.
 
 The architecture is appropriate to the MVP's small-business scale and a relatively small development team. It provides clear responsibility boundaries without requiring distributed deployment, service-to-service infrastructure, or duplicated operational complexity. A single database makes the approved transaction and locking approach possible; it does not, by itself, enforce module ownership.
 
 The shared database is an architectural baseline, not permission for modules to modify one another's owned data. Exact persistence conventions and enforcement remain to be designed.
+
+**Implementation status:** Laravel 13.42, PHP 8.4, and MySQL 8.4 are present
+in the reviewed environment. The backend currently contains Laravel web/Vite
+scaffolding and a partial schema; the React application and business modules
+are future work. Removing the Blade, Vite, and Tailwind scaffolding is planned,
+not part of the current implementation.
 
 ## 3. High-Level Architecture
 
@@ -70,7 +76,7 @@ The diagram shows conceptual responsibility flow, not specific class calls, API 
 - **Backend-enforced authorization:** Resource ownership, roles, data visibility, and state-transition rules are checked on the backend. Hiding UI controls is not authorization.
 - **Cross-module coordination:** Workflows may span multiple modules, but the coordinator does not absorb the participating modules' business rules or persistence ownership.
 - **Information is not ownership:** A module may need information from another owner, such as stock availability for catalogue presentation, without owning that data or requiring mutual implementation dependencies.
-- **Preserve business consistency:** Checkout and cancellation/restoration must not produce partial business outcomes. The approved MySQL transaction boundaries, lock order, recovery, and idempotency behavior are documented in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md).
+- **Preserve business consistency:** Checkout and cancellation/restoration must not produce partial business outcomes. Approved transaction boundaries are documented in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); detailed lock ordering and related concurrency choices remain open decisions.
 - **Avoid unnecessary abstraction:** Do not create generic coordinators, abstractions, or distributed services without a demonstrated need. Microservices are not required for this MVP.
 
 ## 5. Technology Stack
@@ -86,7 +92,10 @@ No additional framework, queue, message broker, cloud service, or deployment inf
 
 ## 6. Architecture Constraints and Pending Decisions
 
-The architecture baseline and the referenced Task 2.5 transaction/schema decisions are approved; the decisions below remain open. An open implementation detail does not reverse module ownership.
+The architecture baseline and approved schema decisions remain in force unless
+superseded by the Task 2.7 Human Review Decision Register. Implementation
+status and planned work are distinct from those design decisions. An open
+implementation detail does not reverse module ownership.
 
 ### Approved consistency contract
 
@@ -94,13 +103,13 @@ Successful Checkout and cancellation/restoration use the approved all-or-
 nothing MySQL transaction boundaries. Payment Success uses the approved
 two-phase persistence and recovery process; expiry arbitrates success safely,
 updates remaining attempts, and restores each Sales Deduction at most once.
-The lock order and scheduler behavior are documented in
-[SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). No cross-module transaction mechanism
-remains an open architecture decision.
+The detailed lock ordering and related concurrency choices are not settled by
+this baseline and remain open. Scheduler commands are planned work; their
+clock source, precision, batch size, and lock-contention behavior remain open.
 
 ### Medium priority
 
-1. Define Checkout Idempotency fingerprint canonical serialization and behavior for pre-Order failures other than `409 PRICE_CHANGED`; permanent MVP retention and same-intent retries are approved.
+1. Define Checkout Idempotency response storage and other schema details. The confirmed lifecycle principles are in [REQUIREMENTS.md](./REQUIREMENTS.md); they do not approve response or status columns.
 2. Decide how role changes affect already-authenticated sessions.
 3. Confirm Staff and Viewer SKU visibility; Cost Price restrictions are confirmed.
 4. Define how shared-database code conventions will uphold logical module ownership without unnecessary abstraction.
@@ -110,7 +119,11 @@ remains an open architecture decision.
 
 ### Other relevant open questions
 
-- Authentication/session mechanism, token lifecycle, account recovery, email verification, and privacy/session behavior are not finalized. Password recovery and account lifecycle administration are outside the currently specified MVP scope unless separately approved.
+- Authentication/session mechanism (including Sanctum, JWT, or another approach), token lifecycle, account recovery, email verification, and privacy/session behavior are not finalized. Password recovery and account lifecycle administration are outside the currently specified MVP scope unless separately approved.
+- First Admin creation remains undecided. Internal account provisioning is planned future work.
+- Lock ordering and related concurrency details, payment-attempt/success-marker handling on cancelled orders, time source and precision, expiry batch size, and lock contention remain open.
+- Payment failure reason sanitization, production log redaction/encryption policy, rate-limit values, and the retention or removal of the temporary validation endpoint remain open.
+- Backend authorization and field-level controls are planned implementation work, not present controls.
 - MySQL configuration, remaining unapproved field lengths, money presentation/serialization, and other unspecified schema details remain undecided. Approved identifiers use `BIGINT UNSIGNED AUTO_INCREMENT`; approved money uses `DECIMAL(12,2)` with exact decimal arithmetic, and stock/quantity use `INT UNSIGNED`.
 - SKU format/validation; address format limits; Product image format, size, and storage; and additional inventory transaction detail remain open. Inventory Reference Number format and uniqueness are confirmed.
 - Performance, availability, audit-retention, accessibility, and supported-environment targets are not specified.
@@ -120,8 +133,9 @@ remains an open architecture decision.
 
 - **Confirmed business requirements:** Defined in [REQUIREMENTS.md](./REQUIREMENTS.md), including role-based operations, ownership, price confirmation, inventory safeguards, Order lifecycle, payment window, and restoration invariants.
 - **Approved conceptual architecture:** Modular Monolith, module ownership boundaries, shared planned database, and Checkout as an application-level workflow.
-- **Approved technical design decisions:** The six Task 2.5 schema reviews and approved transaction, row-locking, scheduler, recovery, and retry behavior recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md). These are design decisions, not claims that application code or migrations have been implemented.
-- **Remaining draft details:** Unapproved API examples, exact fingerprint canonical serialization, unspecified input validation, and other explicitly open items remain proposals or questions; they are not approved by implication.
+- **Approved technical design decisions:** Approved schema strategies and high-level transaction boundaries recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md), subject to the Task 2.7 decisions. These are design decisions, not claims that all application rules are implemented.
+- **Implementation status:** The database migrations are applied in the reviewed environment, but the schema and business implementation are partial. Authentication, RBAC, workflows, payment handling, and scheduler commands are planned work; see [WEEK2_REVIEW.md](./WEEK2_REVIEW.md).
+- **Remaining draft details:** Checkout response-storage schema, exact request field set for canonical fingerprints, lock ordering, unspecified input validation, and other expressly open items remain questions; they are not approved by implication.
 - **Recommendations:** Detailed tests for concurrent and duplicate operations, narrow owner-controlled module interfaces, and explicit consistency contracts are recommendations supporting confirmed invariants.
 - **Deferred scope:** Reporting, distributed services, real payment processing, courier integration, exchange-rate conversion, and unconfirmed account lifecycle workflows.
 

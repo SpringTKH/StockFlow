@@ -1,14 +1,48 @@
 # StockFlow Database Design
 
-**Status:** Conceptual design **Phase:** Day 4 — System Architecture & Database Planning
+**Status:** Approved logical design with partial implementation snapshot
+**Phase:** Day 4 — System Architecture & Database Planning
 
 ## 1. Overview
 
-This document records StockFlow's approved conceptual database design. It is based on the confirmed requirements, the system-design boundaries, and the approved Entity Relationship Diagram (ERD) from the Day 4 design review.
+This document records StockFlow's approved conceptual database design and
+separately identifies the current physical implementation. It is based on the
+confirmed requirements, approved design decisions, and the Entity Relationship
+Diagram (ERD).
 
-It describes entities, relationships, approved physical schema decisions from the six Task 2.5 reviews, historical data ownership, and remaining technical decisions. It is not executable SQL and does not prescribe Laravel migrations, Eloquent models, or application code.
+It describes entities, relationships, approved schema decisions, historical
+data ownership, and remaining technical decisions. The logical design is not
+executable SQL and does not prescribe Laravel migrations, Eloquent models, or
+application code.
 
-The design contains 16 main entities and the `USER_ROLE` junction table. The database supports a single application for internal employees and external customers. Authorization remains a backend responsibility; database relationships do not by themselves grant access to data or operations.
+The design contains 16 main entities and the `USER_ROLE` junction table. The
+reviewed implementation uses MySQL 8.4.13 and has all 23 migrations applied.
+It is partial: authentication, RBAC, workflows, and application-level
+integrity checks remain planned work. See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md)
+for verified facts, Human Review classifications, and open decisions.
+
+### Current implementation gaps
+
+- `products.image_reference` is a confirmed optional Product attribute but is
+  missing from the current migration and live schema. This is an
+  **Implementation Gap**; a future implementation task must add it in a new
+  migration, never by editing an executed migration.
+- The User model and factory still refer to `email_verified_at`, while
+  migration `2026_11_15_000019` removes that column. This is an
+  **Implementation Gap**; remove the stale model/factory references in future
+  code work rather than restoring the column.
+- The checkout, authorization, payment, and other application workflows
+  described below are design requirements and planned work, not implemented
+  backend controls.
+- Further schema-level and application-level differences are listed in
+  [WEEK2_REVIEW.md](./WEEK2_REVIEW.md). A documented design rule is not proof
+  that it is implemented or enforced.
+
+Physical table names use Laravel conventions (for example `users`, `products`,
+`order_items`, and `inventory_transactions`). Primary keys use `id`; foreign
+keys use `{entity}_id`, except `currencies.currency_code` and the
+`user_role(user_id, role_id)` composite primary key. The ERD's uppercase names
+are logical entity labels, not physical table names.
 
 ## 2. Entity Definitions
 
@@ -18,7 +52,7 @@ The attributes below explain approved relationships and confirmed business rules
 
 Represents both customers and internal users.
 
-- `user_id`: primary key using `BIGINT UNSIGNED AUTO_INCREMENT`.
+- `id`: primary key using `BIGINT UNSIGNED AUTO_INCREMENT`.
 - `account_country`: nullable `CHAR(2)` containing the Customer's ISO 3166-1 alpha-2 country code (`MY`, `SG`, or `US`).
 
 Default currency is derived from `account_country` using backend-controlled Country-to-Currency configuration. `USER.default_currency` is not stored.
@@ -28,7 +62,7 @@ Default currency is derived from `account_country` using backend-controlled Coun
 
 Represents all authorization roles: Customer, Admin, Manager, Staff, and Viewer. Customer self-registration automatically assigns the Customer role. Admin assigns internal employee roles.
 
-- `role_id`: primary key.
+- `id`: primary key.
 - `role_name`: unique role name.
 
 Role seed data contains the five supported roles and must be safe to run repeatedly without creating duplicates.
@@ -47,8 +81,8 @@ Authorization checks the union of permissions granted by a User's assigned Roles
 
 Junction table implementing the User–Role many-to-many relationship.
 
-- `user_id`: primary-key component and foreign key to `USER.user_id`.
-- `role_id`: primary-key component and foreign key to `ROLE.role_id`.
+- `user_id`: primary-key component and foreign key to `USER.id`.
+- `role_id`: primary-key component and foreign key to `ROLE.id`.
 
 Both columns use `BIGINT UNSIGNED`. The composite primary key prevents the same role from being assigned more than once to the same User.
 
@@ -56,7 +90,7 @@ Both columns use `BIGINT UNSIGNED`. The composite primary key prevents the same 
 
 Represents a product category and its independent archive lifecycle.
 
-- `category_id`: primary key.
+- `id`: primary key.
 - `name`: category name.
 - `is_active`: `TINYINT(1) NOT NULL DEFAULT 1`; Categories are Active by default.
 
@@ -66,10 +100,14 @@ A Category can contain many Products. An archived Category remains associated wi
 
 Represents a catalogue product.
 
-- `product_id`: primary key.
-- `category_id`: required foreign key to `CATEGORY.category_id`, using `ON DELETE RESTRICT ON UPDATE RESTRICT`.
+- `id`: primary key.
+- `category_id`: required foreign key to `CATEGORY.id`, using `ON DELETE RESTRICT ON UPDATE RESTRICT`.
 - `sku`: required `VARCHAR(64)`, manually supplied by Admin or Manager at Product creation, globally unique with case-insensitive comparison, and immutable afterward. Archival retains the SKU, which cannot be reassigned to another Product. SKU format and validation rules remain open.
-- `name`, optional `description`, and optional `image_reference`: confirmed product information. `image_reference` stores a Storage Key or relative path; `VARCHAR(512)` is a proposed length, not an approved one.
+- `name` and optional `description`: confirmed Product information. Optional
+  `image_reference` is also a confirmed requirement and stores a Storage Key
+  or relative path, but it is missing from the current migration and live
+  schema (Implementation Gap). Its physical length remains unapproved; a new
+  migration is planned to close the gap.
 - `is_active`: `TINYINT(1) NOT NULL DEFAULT 1`; Products are Active by default.
 - A Product may have zero or more independent `PRODUCT_PRICE` records. Product has no direct current Selling Price or Cost Price fields.
 
@@ -80,8 +118,8 @@ Each Product has exactly one Inventory record. A Product can appear in many Orde
 Represents the current Selling Price and Cost Price for one Product in one
 supported currency.
 
-- `product_price_id`: primary key.
-- `product_id`: required foreign key to `PRODUCT.product_id`.
+- `id`: primary key.
+- `product_id`: required foreign key to `PRODUCT.id`.
 - `currency_code`: required `CHAR(3)` foreign key to `CURRENCY.currency_code`.
 - `selling_price` and `cost_price`: required, nonnegative amounts using the same currency; zero is allowed. Both use `DECIMAL(12,2)` with database checks against negative values.
 - `price_version`: required, initially `1`.
@@ -103,8 +141,8 @@ calculations use exact decimal arithmetic, not `FLOAT` or `DOUBLE`.
 
 Represents the current stock record for one Product.
 
-- `inventory_id`: primary key.
-- `product_id`: required, unique foreign key to `PRODUCT.product_id`.
+- `id`: primary key.
+- `product_id`: required, unique foreign key to `PRODUCT.id`.
 - `current_stock`: current available stock quantity using `INT UNSIGNED`; a
 Product's record is created automatically with `current_stock = 0`.
 
@@ -115,9 +153,9 @@ Inventory quantities are changed through Inventory Transactions, not through unc
 Represents an immutable stock movement and its audit information.
 
 - `id`: primary key.
-- `inventory_id`: required foreign key to `INVENTORY.inventory_id`.
-- `user_id`: nullable foreign key to `USER.user_id` for user-performed operations; system-generated operations have no User performer.
-- `order_id`: nullable foreign key to `ORDER.order_id` for order-related movements.
+- `inventory_id`: required foreign key to `INVENTORY.id`.
+- `user_id`: nullable foreign key to `USER.id` for user-performed operations; system-generated operations have no User performer.
+- `order_id`: nullable foreign key to `ORDER.id` for order-related movements.
 - `reversal_of_transaction_id`: nullable, unique foreign key to another `INVENTORY_TRANSACTION` record for manual Reversal Transactions.
 - `restores_transaction_id`: nullable, unique foreign key to another `INVENTORY_TRANSACTION` record. A Cancellation Restoration uses it to identify the original Sales Deduction.
 - `idempotency_key`: nullable `VARCHAR(128)`, globally unique when non-NULL for Manual Inventory Operations. System-generated transactions may have no Idempotency Key.
@@ -165,9 +203,9 @@ Inventory Transaction deliberately does not contain `product_id`. Its Product is
 
 Represents a submitted customer order and its order/payment state.
 
-- `order_id`: primary key.
-- `customer_id`: required foreign key to `USER.user_id`; this is the ownership relationship for the Customer who placed the Order.
-- `cancelled_by`: nullable foreign key to `USER.user_id`; this records the approved cancellation attribution and is distinct from `customer_id`.
+- `id`: primary key.
+- `customer_id`: required foreign key to `USER.id`; this is the ownership relationship for the Customer who placed the Order.
+- `cancelled_by`: nullable foreign key to `USER.id`; this records the approved cancellation attribution and is distinct from `customer_id`.
 - `order_status` and `payment_status`: separate statuses. Order Management is
 the sole owner of aggregate `payment_status`; Payment Simulation owns individual
 Payment Attempts.
@@ -187,9 +225,9 @@ Idempotency Keys and their Customer-scoped intent bindings are represented by
 
 Represents one Product line within an Order.
 
-- `order_item_id`: primary key.
-- `order_id`: required foreign key to `ORDER.order_id`.
-- `product_id`: required foreign key to `PRODUCT.product_id`.
+- `id`: primary key.
+- `order_id`: required foreign key to `ORDER.id`.
+- `product_id`: required foreign key to `PRODUCT.id`.
 - `quantity`: ordered quantity.
 - `product_name_snapshot`, `unit_price_snapshot`, and `currency_code`: confirmed
 historical Product and price information retained for the Order. `currency_code`
@@ -206,8 +244,8 @@ retained historical information. Quantity uses `INT UNSIGNED`.
 
 Represents one simulated payment attempt for an Order.
 
-- `payment_attempt_id`: primary key.
-- `order_id`: required foreign key to `ORDER.order_id`.
+- `id`: primary key.
+- `order_id`: required foreign key to `ORDER.id`.
 - `method`: required `VARCHAR(32)` non-sensitive Method Code. Allowed values are not specified here.
 - `idempotency_key`: required `VARCHAR(128)`, compared case-sensitively and unique within its Order through `(order_id, idempotency_key)`.
 - `attempt_status` and `attempted_at`: conceptual attempt outcome and timing information.
@@ -224,33 +262,29 @@ distinct meanings.
 
 Payment attempts are stored separately from the Order's overall payment status.
 An Order may have no attempts or many attempts during its original validity
-period, but at most one Pending attempt at a time. Attempt creation locks Order
-before checking/creating; an attempt with `success_confirmed_at` still blocks
-another. Paid, expired, or cancelled Orders cannot accept attempts. A Pending
-attempt can transition to Paid or Failed; Paid and Failed are terminal. Payment
-Failure cannot mark an attempt Failed after its success marker is persisted.
-Payment Expiry changes remaining Pending attempts to Failed with
-`failure_reason = order_expired`.
+period, but at most one Pending attempt at a time. An attempt with
+`success_confirmed_at` still blocks another. Paid, expired, or cancelled Orders
+cannot accept attempts. A Pending attempt can transition to Paid or Failed;
+Paid and Failed are terminal. Payment Failure cannot mark an attempt Failed
+after its success marker is persisted. Payment Expiry changes remaining
+Pending attempts to Failed with `failure_reason = order_expired`.
 
-Payment Success uses two database transactions. Phase 1 locks Order before
-Payment Attempt, validates eligibility/deadline, persists server-generated
-`success_confirmed_at`, and commits. Phase 2 separately locks Order before
-Attempt, finalizes it as Paid, and updates aggregate Order Payment Status. If
-Phase 2 fails, the marker is preserved and the attempt remains Pending; a
-separate every-minute Laravel Scheduler Artisan Command retries the same
-idempotent Phase 2 process. No finite retry cap discards a valid success event;
-persistent invariant failures are retained and logged/alerted. Payment Expiry is
-a separate every-minute Artisan Command and honors a successful payment only
-when `success_confirmed_at < payment_deadline`. Queue infrastructure is not
-required. Aggregation follows Paid
-> Pending > Failed > Unpaid.
+Payment Success uses two database transactions. Phase 1 persists
+server-generated `success_confirmed_at`; Phase 2 finalizes the attempt as Paid
+and updates aggregate Order Payment Status. If Phase 2 fails, the marker is
+preserved and the attempt remains Pending for recovery. Recovery and expiry
+automation are planned application work. Exact lock ordering, scheduler
+cadence, command/queue mechanism, retry alerting, and operational handling
+remain open decisions. Payment Success qualifies only when
+`success_confirmed_at < payment_deadline`. Aggregation follows Paid > Pending >
+Failed > Unpaid.
 
 ### 2.12 Saved Address
 
 Represents a Customer-owned reusable shipping address.
 
-- `saved_address_id`: primary key.
-- `user_id`: required foreign key to `USER.user_id`; it is not unique, so a User may own multiple Saved Addresses.
+- `id`: primary key.
+- `user_id`: required foreign key to `USER.id`; it is not unique, so a User may own multiple Saved Addresses.
 - `recipient_full_name`, `contact_phone_number`, `address_line_1`, `address_line_2`, `city_or_town`, `state_or_province`, `postal_code`, and `country`: address information. Address Line 2 is optional.
 - `country`: `CHAR(2)` ISO 3166-1 alpha-2 country code (`MY`, `SG`, or `US`).
 - `is_default`: identifies the Customer's designated Default Shipping Address.
@@ -264,8 +298,8 @@ A Customer must designate another Saved Address as Default before deleting the c
 
 Represents the independent shipping-address copy selected during checkout.
 
-- `order_address_snapshot_id`: primary key.
-- `order_id`: required, unique foreign key to `ORDER.order_id`.
+- `id`: primary key.
+- `order_id`: required, unique foreign key to `ORDER.id`.
 - Address fields: an independent copy of the selected recipient, phone, and full delivery address.
 - `country`: `CHAR(2)` ISO 3166-1 alpha-2 snapshot.
 
@@ -275,8 +309,8 @@ Each submitted Order has exactly one snapshot. Later updates or deletion of a Sa
 
 Represents a Customer's Cart, including historical Carts.
 
-- `cart_id`: primary key.
-- `user_id`: required foreign key to `USER.user_id`; it is intentionally not globally unique.
+- `id`: primary key.
+- `user_id`: required foreign key to `USER.id`; it is intentionally not globally unique.
 - `is_active`: active state.
 - `active_user_id`: approved nullable generated value equal to `user_id` while the Cart is Active, with a UNIQUE index to allow at most one Active Cart per User.
 
@@ -286,9 +320,9 @@ A User can have historical Carts but at most one Active Cart at a time.
 
 Represents one Product and quantity in a Cart.
 
-- `cart_item_id`: primary key.
-- `cart_id`: required foreign key to `CART.cart_id`.
-- `product_id`: required foreign key to `PRODUCT.product_id`.
+- `id`: primary key.
+- `cart_id`: required foreign key to `CART.id`.
+- `product_id`: required foreign key to `PRODUCT.id`.
 - `quantity`: requested `INT UNSIGNED` quantity, constrained by `CHECK(quantity > 0)`.
 
 The pair `(cart_id, product_id)` is unique, preventing duplicate lines for the same Product in one Cart. Cart Items represent purchase intent, not permanent price snapshots; they do not reserve stock or lock product prices.
@@ -312,24 +346,25 @@ currency records.
 Represents the Customer-scoped binding between a Checkout Idempotency Key and
 the original Checkout Intent.
 
-- `idempotency_id`: primary key.
-- `customer_id`: required foreign key to `USER.user_id`.
+- `id`: primary key.
+- `customer_id`: required foreign key to `USER.id`.
 - `idempotency_key`: required `VARCHAR(128)` key, unique with `customer_id`.
 - `intent_fingerprint`: server-computed SHA-256 fingerprint stored as `BINARY(32)`.
-- `order_id`: nullable foreign key to `ORDER.order_id`, associated after
+- `order_id`: nullable foreign key to `ORDER.id`, associated after
 successful Checkout.
 - `created_at` and `updated_at`: record timestamps.
 
-Enforce `UNIQUE(customer_id, idempotency_key)`. The fingerprint includes the
-authenticated Customer, Cart Item/Product identifiers and quantities, selected
-Shipping Address, and other order-affecting inputs; it excludes observed
-`price_versions` and client-submitted amounts. A `409 PRICE_CHANGED` leaves the
-key bound to the same fingerprint with no resulting Order association. A retry
-with that fingerprint may submit updated versions. A different fingerprint for
-the same Customer and key is rejected with `409 IDEMPOTENCY_CONFLICT`.
-Checkout Idempotency records are permanently retained for the MVP; there is no
-`record_status` field. Exact canonical serialization remains deferred to API
-implementation.
+Enforce `UNIQUE(customer_id, idempotency_key)`. The request fingerprint uses
+canonical serialization followed by SHA-256; the exact canonical field set and
+response-storage schema remain open. The same Customer, Key, and Request
+replays the original result, including a completed business rejection. The same
+Customer and Key with a different Request is rejected; different Keys are
+independent. Concurrent requests using the same Customer and Key wait for the
+first request to finish. A completed `409 PRICE_CHANGED` permanently binds the
+Key to that original Request and rejection; proceeding with a changed price
+requires a new Key. Temporary system faults may be retried with the same Key
+and fingerprint. Records are permanently retained for the MVP; there is no
+`record_status` field.
 
 ## 3. Entity Relationships
 
@@ -360,19 +395,19 @@ The following are the 22 confirmed relationship categories. Cardinality is writt
 
 ### Approved Cancellation Attribution
 
-`ORDER.cancelled_by` is an approved nullable FK to `USER.user_id`. It is a second User reference on Order, distinct from the confirmed Customer ownership relationship in item 10. It attributes a cancellation when a User performs it; it remains null for automatic expiry cancellation. This does not change Order ownership or introduce a new entity.
+`ORDER.cancelled_by` is an approved nullable FK to `USER.id`. It is a second User reference on Order, distinct from the confirmed Customer ownership relationship in item 10. It attributes a cancellation when a User performs it; it remains null for automatic expiry cancellation. This does not change Order ownership or introduce a new entity.
 
 ## 4. Complete ERD
 
 ```mermaid
 erDiagram
     USER {
-        identifier user_id PK
+        identifier id PK
         string account_country "nullable CHAR(2), ISO alpha-2"
     }
 
     ROLE {
-        identifier role_id PK
+        identifier id PK
         string role_name UK
     }
 
@@ -382,19 +417,19 @@ erDiagram
     }
 
     CATEGORY {
-        identifier category_id PK
+        identifier id PK
         string name
         boolean is_active
         string active_category_name "approved generated value and UNIQUE index; trim, case-insensitive, accent-sensitive"
     }
 
     PRODUCT {
-        identifier product_id PK
+        identifier id PK
         identifier category_id FK
         string sku UK "VARCHAR(64); case-insensitive; provided at creation; immutable"
         string name
         string description
-        string image_reference "optional Storage Key/relative path; VARCHAR(512) proposed"
+        string image_reference "confirmed optional; absent in current schema; Storage Key/relative path"
         boolean is_active
     }
 
@@ -404,7 +439,7 @@ erDiagram
     }
 
     PRODUCT_PRICE {
-        identifier product_price_id PK
+        identifier id PK
         identifier product_id FK
         string currency_code FK "UNIQUE with product_id"
         decimal selling_price "DECIMAL(12,2); nonnegative, zero allowed"
@@ -413,7 +448,7 @@ erDiagram
     }
 
     INVENTORY {
-        identifier inventory_id PK
+        identifier id PK
         identifier product_id FK, UK
         int current_stock "INT UNSIGNED"
     }
@@ -435,9 +470,9 @@ erDiagram
     }
 
     ORDER {
-        identifier order_id PK
+        identifier id PK
         identifier customer_id FK
-        identifier cancelled_by FK "nullable; references USER.user_id"
+        identifier cancelled_by FK "nullable; references USER.id"
         string order_status
         string payment_status
         string order_currency FK "CHAR(3)"
@@ -449,7 +484,7 @@ erDiagram
     }
 
     CHECKOUT_IDEMPOTENCY {
-        identifier idempotency_id PK
+        identifier id PK
         identifier customer_id FK
         string idempotency_key "VARCHAR(128); NOT NULL; UNIQUE with customer_id"
         string intent_fingerprint "SHA-256 BINARY(32); permanently retained"
@@ -459,7 +494,7 @@ erDiagram
     }
 
     ORDER_ITEM {
-        identifier order_item_id PK
+        identifier id PK
         identifier order_id FK
         identifier product_id FK
         int quantity "INT UNSIGNED"
@@ -470,7 +505,7 @@ erDiagram
     }
 
     PAYMENT_ATTEMPT {
-        identifier payment_attempt_id PK
+        identifier id PK
         identifier order_id FK
         string method "VARCHAR(32); NOT NULL"
         string idempotency_key "VARCHAR(128); NOT NULL; case-sensitive"
@@ -482,7 +517,7 @@ erDiagram
     }
 
     SAVED_ADDRESS {
-        identifier saved_address_id PK
+        identifier id PK
         identifier user_id FK
         string recipient_full_name
         string contact_phone_number
@@ -497,7 +532,7 @@ erDiagram
     }
 
     ORDER_ADDRESS_SNAPSHOT {
-        identifier order_address_snapshot_id PK
+        identifier id PK
         identifier order_id FK, UK
         string recipient_full_name
         string contact_phone_number
@@ -510,14 +545,14 @@ erDiagram
     }
 
     CART {
-        identifier cart_id PK
+        identifier id PK
         identifier user_id FK "not globally unique"
         boolean is_active
         identifier active_user_id "approved generated value and UNIQUE index"
     }
 
     CART_ITEM {
-        identifier cart_item_id PK
+        identifier id PK
         identifier cart_id FK
         identifier product_id FK "UNIQUE(cart_id, product_id)"
         int quantity "INT UNSIGNED; CHECK > 0"
@@ -559,41 +594,42 @@ erDiagram
 
 ### Primary keys
 
-Primary identifiers use `BIGINT UNSIGNED AUTO_INCREMENT`; `USER_ROLE` uses
-the composite primary key `(user_id, role_id)` with both columns
-`BIGINT UNSIGNED`. `CURRENCY` uses `currency_code CHAR(3)` as its primary key.
+The physical implementation uses `id BIGINT UNSIGNED AUTO_INCREMENT` for
+entity primary keys; `USER_ROLE` uses the composite primary key
+`(user_id, role_id)` with both columns `BIGINT UNSIGNED`. `CURRENCY` uses
+`currency_code CHAR(3)` as its primary key.
 
 All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT`.
 
 ### Required foreign keys
 
-- `PRODUCT.category_id` → `CATEGORY.category_id`
-- `PRODUCT_PRICE.product_id` → `PRODUCT.product_id`
+- `PRODUCT.category_id` → `CATEGORY.id`
+- `PRODUCT_PRICE.product_id` → `PRODUCT.id`
 - `PRODUCT_PRICE.currency_code` → `CURRENCY.currency_code`
-- `INVENTORY.product_id` → `PRODUCT.product_id` (unique)
-- `INVENTORY_TRANSACTION.inventory_id` → `INVENTORY.inventory_id`
-- `ORDER.customer_id` → `USER.user_id`
+- `INVENTORY.product_id` → `PRODUCT.id` (unique)
+- `INVENTORY_TRANSACTION.inventory_id` → `INVENTORY.id`
+- `ORDER.customer_id` → `USER.id`
 - `ORDER.order_currency` → `CURRENCY.currency_code`
-- `ORDER_ITEM.order_id` → `ORDER.order_id`
-- `ORDER_ITEM.product_id` → `PRODUCT.product_id`
-- `PAYMENT_ATTEMPT.order_id` → `ORDER.order_id`
-- `SAVED_ADDRESS.user_id` → `USER.user_id`
-- `ORDER_ADDRESS_SNAPSHOT.order_id` → `ORDER.order_id` (unique)
-- `CART.user_id` → `USER.user_id`
-- `CART_ITEM.cart_id` → `CART.cart_id`
-- `CART_ITEM.product_id` → `PRODUCT.product_id`
-- `CHECKOUT_IDEMPOTENCY.customer_id` → `USER.user_id`
-- `USER_ROLE.user_id` → `USER.user_id`
-- `USER_ROLE.role_id` → `ROLE.role_id`
+- `ORDER_ITEM.order_id` → `ORDER.id`
+- `ORDER_ITEM.product_id` → `PRODUCT.id`
+- `PAYMENT_ATTEMPT.order_id` → `ORDER.id`
+- `SAVED_ADDRESS.user_id` → `USER.id`
+- `ORDER_ADDRESS_SNAPSHOT.order_id` → `ORDER.id` (unique)
+- `CART.user_id` → `USER.id`
+- `CART_ITEM.cart_id` → `CART.id`
+- `CART_ITEM.product_id` → `PRODUCT.id`
+- `CHECKOUT_IDEMPOTENCY.customer_id` → `USER.id`
+- `USER_ROLE.user_id` → `USER.id`
+- `USER_ROLE.role_id` → `ROLE.id`
 
 ### Nullable foreign keys
 
-- `INVENTORY_TRANSACTION.user_id` → `USER.user_id`
-- `INVENTORY_TRANSACTION.order_id` → `ORDER.order_id`
+- `INVENTORY_TRANSACTION.user_id` → `USER.id`
+- `INVENTORY_TRANSACTION.order_id` → `ORDER.id`
 - `INVENTORY_TRANSACTION.reversal_of_transaction_id` → `INVENTORY_TRANSACTION.id`
 - `INVENTORY_TRANSACTION.restores_transaction_id` → `INVENTORY_TRANSACTION.id`
-- `ORDER.cancelled_by` → `USER.user_id`
-- `CHECKOUT_IDEMPOTENCY.order_id` → `ORDER.order_id`
+- `ORDER.cancelled_by` → `USER.id`
+- `CHECKOUT_IDEMPOTENCY.order_id` → `ORDER.id`
 
 `ORDER.customer_id` and `ORDER.cancelled_by` have different meanings. The former is mandatory ownership; the latter is optional cancellation attribution.
 
@@ -617,19 +653,19 @@ All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT`.
 - `(CHECKOUT_IDEMPOTENCY.customer_id, CHECKOUT_IDEMPOTENCY.idempotency_key)` is unique. The record's nullable `order_id` is set when the corresponding Checkout succeeds.
 - `(PAYMENT_ATTEMPT.order_id, PAYMENT_ATTEMPT.idempotency_key)` is unique.
 - Payment Attempt status transitions are Pending to Paid or Failed. Paid and Failed attempts are terminal; payment retries create new attempts.
-- An Order has at most one Pending Payment Attempt. Attempt creation and finalization lock Order before Payment Attempt; a success marker remains persisted while an unfinalized attempt is Pending.
+- An Order has at most one Pending Payment Attempt. A success marker remains persisted while an unfinalized attempt is Pending. The exact lock ordering for attempt creation and finalization remains an Open Decision.
 - Each Pending Payment Attempt occupies the unique generated `pending_order_id` for its Order; terminal attempts have a null generated value, allowing multiple historical attempts.
-- Payment Failure cannot mark a Pending attempt Failed after `success_confirmed_at` is persisted. Recovery retries Phase 2 without re-simulating payment; separate every-minute finalization-recovery and expiry commands preserve the success-marker priority rule.
+- Payment Failure cannot mark a Pending attempt Failed after `success_confirmed_at` is persisted. Recovery must retry Phase 2 without re-simulating payment; recovery/expiry automation and its cadence are planned work and remain open.
 - Each Order has at least one Order Item.
 - `ORDER_ADDRESS_SNAPSHOT.order_id` is unique, supporting one snapshot per Order.
 - `(cart_id, product_id)` is unique for Cart Items.
 - A User may have multiple historical Carts but can have at most one Active Cart. The approved generated `active_user_id` plus UNIQUE index enforces this without making `CART.user_id` globally unique.
 - Active Category names are unique case-insensitively and accent-sensitively after trimming leading and trailing whitespace, equivalent to `LOWER(TRIM(name))` with an accent-sensitive comparison.
 - Saved Addresses belong only to their owning User and store country as `CHAR(2)` ISO alpha-2. At most one Saved Address per User is Default; the approved generated `default_user_id` plus UNIQUE index enforces this. A valid designated Default is required for Checkout even when another eligible address is selected. Deleting the current Default requires designating another valid Default first.
-- Product and Category `is_active` use `TINYINT(1) NOT NULL DEFAULT 1`, so both are Active by default. Product `description` and `image_reference` are optional. `image_reference` is a Storage Key/relative path; `VARCHAR(512)` remains a proposed, unapproved length.
+- Product and Category `is_active` use `TINYINT(1) NOT NULL DEFAULT 1`, so both are Active by default. Product `description` and `image_reference` are optional in the confirmed design. `image_reference` is missing from the current schema (Implementation Gap); a future migration must add it. Its physical length remains open.
 - `CART_ITEM.quantity` is `INT UNSIGNED` and must pass `CHECK(quantity > 0)`.
 - `ORDER_ITEM.sku_snapshot` is required as `VARCHAR(64)`.
-- Checkout Idempotency uses `idempotency_key VARCHAR(128) NOT NULL` and a server-generated SHA-256 `intent_fingerprint BINARY(32)`. Records are permanently retained for the MVP and have no `record_status`; exact canonical serialization remains deferred.
+- Checkout Idempotency uses `idempotency_key VARCHAR(128) NOT NULL` and a server-generated SHA-256 `intent_fingerprint BINARY(32)`. Canonical serialization followed by SHA-256 is confirmed; exact fingerprint field set and response-storage schema remain open. Records are permanently retained for the MVP and have no `record_status`.
 - Payment Attempts store `method VARCHAR(32) NOT NULL` and `idempotency_key VARCHAR(128) NOT NULL`; key comparison is case-sensitive. They do not store Attempt Amount, Currency, `finalized_at`, `failed_at`, or `expired_at`.
 
 ### Approved Conditional Uniqueness Strategies
@@ -647,9 +683,10 @@ CASE WHEN is_active = TRUE THEN user_id ELSE NULL END
 ```
 
 Add `UNIQUE(active_user_id)`. Multiple inactive historical Carts remain
-allowed. Backend logic locks the Customer User before creating or re-enabling
-an Active Cart, reuses an existing Active Cart when present, and relies on the
-database unique constraint as final protection.
+allowed. Backend logic must safely coordinate concurrent creation or
+re-enabling of Active Carts, reuse an existing Active Cart when present, and
+rely on the database unique constraint as final protection. The exact lock
+ordering remains open.
 
 #### Approved: Unique Active Category Name
 
@@ -674,8 +711,8 @@ CASE WHEN attempt_status = 'Pending' THEN order_id ELSE NULL END
 
 Add `UNIQUE(pending_order_id)`. This approved strategy allows multiple
 historical terminal attempts while permitting at most one Pending attempt per
-Order. Creation and finalization also lock the parent Order before the Payment
-Attempt.
+Order. Creation and finalization require concurrency-safe transactions; their
+exact lock ordering remains open.
 
 #### Approved: One Default Address per Customer
 
@@ -687,34 +724,34 @@ CASE WHEN is_default = TRUE THEN user_id ELSE NULL END
 
 Add `UNIQUE(default_user_id)`. This guarantees at most one Default Address per
 User, not at least one. Backend transaction and Checkout validation ensure a
-valid designated Default exists. Changing Default Address locks the Customer
-User, validates ownership and eligibility, unsets the old Default, and sets
-the new Default in one transaction. Deleting the current Default requires
-another valid Default first.
+valid designated Default exists. Changing the Default Address validates
+ownership and eligibility, unsets the old Default, and sets the new Default in
+one transaction. Deleting the current Default requires another valid Default
+first; the exact locking strategy remains open.
 
 ### Enforcement beyond ordinary foreign keys
 
 Foreign keys establish valid references, but they cannot enforce every confirmed workflow rule. Application-level validation and database transaction boundaries are required for at least the following:
 
 - Create a submitted Order together with one or more Order Items and exactly one Order Address Snapshot. A standalone FK cannot guarantee mandatory child records at all points in the workflow.
-- Update Account Country and derive default currency while locking the Customer User in one transaction; clear Active Cart Items if and only if default currency changes. Do not modify Saved Addresses.
+- Update Account Country and derive default currency in one transaction; clear Active Cart Items if and only if default currency changes. Do not modify Saved Addresses. The exact concurrency and locking strategy remains open.
 - Commit successful Checkout Order creation, Order Items, Inventory updates,
 Sales Deduction Inventory Transactions, consumed Cart Item deletion, the Order
 Address Snapshot, and association of the Checkout Idempotency record with the
 Order together in one transaction. Keep the existing Cart Active.
 - Revalidate Product and Category status, current prices, eligible address, currency consistency, and stock at checkout before deducting inventory.
-- Lock relevant Product Price rows and revalidate current Selling Price and `price_version` during Checkout. A changed version requires the Customer to review the latest Selling Price and version before proceeding. The Catalogue only includes Active Products in Active Categories with a complete Product Price record matching the Customer's Account Country-derived default currency; no fallback or conversion is allowed.
+- Revalidate current Selling Price and `price_version` during Checkout using a concurrency-safe strategy. A changed version requires the Customer to review the latest Selling Price and version before proceeding. The Catalogue only includes Active Products in Active Categories with a complete Product Price record matching the Customer's Account Country-derived default currency; no fallback or conversion is allowed. Exact lock ordering remains open.
 - Checkout always requires a valid designated Default Saved Address, even when an alternative eligible address is selected. The selected address must match Account Country; if the Default does not, Checkout is blocked until corrected or replaced.
 - Prevent negative stock during concurrent stock operations and concurrent order submissions.
-- Enforce Idempotency Key payload comparison and replay behaviour. The same committed Manual Inventory Operation or Checkout Key with a different request payload must be rejected; the same Key and payload returns the original result.
+- Enforce Idempotency Key payload comparison and replay behaviour. The same committed Manual Inventory Operation or Checkout Key with a different request payload must be rejected; the same Key and payload replays its original result, including a completed business rejection. Concurrent same-key Checkout requests wait for the first request to finish. A completed `409 PRICE_CHANGED` remains bound to its original request; a changed-price submission requires a new key. Temporary system faults may be retried with the same key and fingerprint.
 - Persist the Customer-scoped Checkout Idempotency Key-to-Fingerprint binding
 so it remains available after `409 PRICE_CHANGED`, while leaving its `order_id`
 null until successful Checkout. A `409` creates no Order, stock, or Cart
 clearing effects. A successful replay returns the original Order and must not
 clear Cart Items added after the original Checkout.
 - Validate that `restores_transaction_id` references a Sales Deduction for the same Order and Inventory. Ordinary foreign keys cannot enforce the source transaction type, matching Order, or matching Inventory.
-- Make payment success, payment-expiry cancellation, cancellation restoration, and their related Inventory Transactions concurrency-safe and idempotent so each Sales Deduction is restored at most once by its linked Cancellation Restoration; an Order may have multiple such pairs. Payment Simulation owns Payment Attempt records and statuses; Order Management alone owns aggregate Order Payment Status. An application-level coordinator validates the Order and Attempt, locks Order before Attempt, and updates the attempt and corresponding aggregate status in the same MySQL transaction. Payment Success Phase 1 persists only the server-generated success marker; Phase 2 finalizes the Attempt and aggregate status atomically. Expiry changes remaining Pending attempts to Failed and updates the aggregate status as part of the expiry transaction.
-- Recover a persisted `success_confirmed_at` with the separate every-minute Payment Finalization Recovery command. Payment Expiry is a separate every-minute command; a successful payment qualifies only when `success_confirmed_at < payment_deadline` (before deadline). Temporary failures retain the marker for retry.
+- Make payment success, payment-expiry cancellation, cancellation restoration, and their related Inventory Transactions concurrency-safe and idempotent so each Sales Deduction is restored at most once by its linked Cancellation Restoration; an Order may have multiple such pairs. Payment Simulation owns Payment Attempt records and statuses; Order Management alone owns aggregate Order Payment Status. An application-level coordinator validates the Order and Attempt and updates the attempt and corresponding aggregate status in the same MySQL transaction. Exact lock ordering remains open. Payment Success Phase 1 persists only the server-generated success marker; Phase 2 finalizes the Attempt and aggregate status atomically. Expiry changes remaining Pending attempts to Failed and updates the aggregate status as part of the expiry transaction.
+- Recover a persisted `success_confirmed_at` without re-simulating payment; recovery and expiry scheduling/command details are planned work and remain open. A successful payment qualifies only when `success_confirmed_at < payment_deadline` (before deadline). Temporary failures retain the marker for retry.
 - Enforce normal Order status transitions and the condition that Processing starts only after payment is Paid.
 - Enforce cancellation permissions and require a cancellation reason for all roles.
 - Enforce the confirmed logical uniqueness rules for one Active Cart per User, case-insensitively and accent-sensitively trimmed unique Active Category names, at most one Pending Payment Attempt per Order, and at most one Default Address per User. The generated nullable column plus UNIQUE-index strategies are approved for all four rules.
@@ -740,8 +777,8 @@ business rules or physical schema decisions:
 - **Remaining lengths and validation:** Category/Product names, address fields,
   and other lengths not explicitly approved; `image_reference VARCHAR(512)`
   remains proposed. Input validation limits also remain open.
-- **Checkout Idempotency:** exact fingerprint canonical serialization and
-  handling of pre-Order failures other than `409 PRICE_CHANGED`.
+- **Checkout Idempotency:** exact fingerprint field set and response-storage
+  schema.
 - **Order Item history:** no additional Product snapshots beyond the approved
   product name, required `sku_snapshot VARCHAR(64)`, quantity, unit price, and
   currency are confirmed; no `price_version` snapshot is required.

@@ -1,8 +1,8 @@
 # StockFlow Entity Relationship Diagram (ERD)
 
-**Status:** Approved Conceptual ERD Baseline | **Phase:** Database Architecture & ERD
+**Status:** Approved logical ERD with partial implementation snapshot | **Phase:** Database Architecture & ERD
 
-**Scope:** Conceptual relationships, cardinalities, keys, nullability, and logical constraints. This document distinguishes confirmed business rules from proposed physical implementation strategies; it is not a physical SQL schema and does not prescribe Laravel migrations or Eloquent implementation.
+**Scope:** Conceptual relationships, cardinalities, keys, nullability, and logical constraints. It distinguishes confirmed business rules, partial implementation, proposed physical strategies, and open decisions; it is not a complete physical SQL schema and does not prescribe Laravel migrations or Eloquent implementation.
 
 ## 1. Design Basis
 
@@ -16,6 +16,14 @@ This document is based on:
 
 The diagram includes the confirmed `CURRENCY` entity keyed by `currency_code`, the `CHECKOUT_IDEMPOTENCY` entity, and the approved entity and relationship changes. `Country` remains a code/value and mapping concern; a dedicated Country table is not assumed. Shipping fee configuration remains outside the MVP entity model.
 
+The reviewed MySQL schema is partially implemented; the diagram is not evidence
+that every shown field or constraint exists. Physical entity primary keys use
+`id`, foreign keys use `{entity}_id`, `CURRENCY.currency_code` is its natural
+primary key, and `USER_ROLE` uses `(user_id, role_id)`. The optional
+`PRODUCT.image_reference` attribute is confirmed but absent from the current
+migration and live schema; it is an Implementation Gap to be addressed with a
+new migration in a future implementation task.
+
 **Status labels:**
 
 - **Confirmed** — supported by confirmed requirements or an approved design decision.
@@ -27,12 +35,12 @@ The diagram includes the confirmed `CURRENCY` entity keyed by `currency_code`, t
 ```mermaid
 erDiagram
     USER {
-        identifier user_id PK
+        identifier id PK
         string account_country "nullable CHAR(2), ISO alpha-2"
     }
 
     ROLE {
-        identifier role_id PK
+        identifier id PK
         string role_name UK
     }
 
@@ -42,19 +50,19 @@ erDiagram
     }
 
     CATEGORY {
-        identifier category_id PK
+        identifier id PK
         string name
         boolean is_active
         string active_category_name "approved generated value and UNIQUE index; trim, case-insensitive, accent-sensitive"
     }
 
     PRODUCT {
-        identifier product_id PK
+        identifier id PK
         identifier category_id FK
         string sku UK "VARCHAR(64); case-insensitive; provided at creation; immutable"
         string name
         string description
-        string image_reference "optional Storage Key/relative path; VARCHAR(512) proposed"
+        string image_reference "confirmed optional; absent in current schema; Storage Key/relative path"
         boolean is_active
     }
 
@@ -64,7 +72,7 @@ erDiagram
     }
 
     PRODUCT_PRICE {
-        identifier product_price_id PK
+        identifier id PK
         identifier product_id FK
         string currency_code FK "UNIQUE with product_id"
         decimal selling_price "DECIMAL(12,2); nonnegative, zero allowed"
@@ -73,7 +81,7 @@ erDiagram
     }
 
     INVENTORY {
-        identifier inventory_id PK
+        identifier id PK
         identifier product_id FK, UK
         int current_stock "INT UNSIGNED"
     }
@@ -95,7 +103,7 @@ erDiagram
     }
 
     ORDER {
-        identifier order_id PK
+        identifier id PK
         identifier customer_id FK
         identifier cancelled_by FK "nullable"
         string order_status
@@ -109,7 +117,7 @@ erDiagram
     }
 
     CHECKOUT_IDEMPOTENCY {
-        identifier idempotency_id PK
+        identifier id PK
         identifier customer_id FK
         string idempotency_key "VARCHAR(128); NOT NULL; UNIQUE with customer_id"
         string intent_fingerprint "SHA-256 BINARY(32); permanently retained"
@@ -119,7 +127,7 @@ erDiagram
     }
 
     ORDER_ITEM {
-        identifier order_item_id PK
+        identifier id PK
         identifier order_id FK
         identifier product_id FK
         int quantity "INT UNSIGNED"
@@ -130,7 +138,7 @@ erDiagram
     }
 
     PAYMENT_ATTEMPT {
-        identifier payment_attempt_id PK
+        identifier id PK
         identifier order_id FK
         string method "VARCHAR(32); NOT NULL"
         string idempotency_key "VARCHAR(128); NOT NULL; case-sensitive"
@@ -142,7 +150,7 @@ erDiagram
     }
 
     SAVED_ADDRESS {
-        identifier saved_address_id PK
+        identifier id PK
         identifier user_id FK
         string recipient_full_name
         string contact_phone_number
@@ -157,7 +165,7 @@ erDiagram
     }
 
     ORDER_ADDRESS_SNAPSHOT {
-        identifier order_address_snapshot_id PK
+        identifier id PK
         identifier order_id FK, UK
         string recipient_full_name
         string contact_phone_number
@@ -170,14 +178,14 @@ erDiagram
     }
 
     CART {
-        identifier cart_id PK
+        identifier id PK
         identifier user_id FK
         boolean is_active
         identifier active_user_id "approved generated value and UNIQUE index"
     }
 
     CART_ITEM {
-        identifier cart_item_id PK
+        identifier id PK
         identifier cart_id FK
         identifier product_id FK "UNIQUE(cart_id, product_id)"
         int quantity "INT UNSIGNED; CHECK > 0"
@@ -222,7 +230,7 @@ erDiagram
 9. `ORDER_ITEM.sku_snapshot` is a required `VARCHAR(64)` snapshot. Product SKU itself is required `VARCHAR(64)`, manually supplied at creation, globally unique with case-insensitive comparison, immutable, and retained after archival.
 10. `ORDER.payment_status` is the aggregate status owned by Order Management. Payment Simulation owns individual Payment Attempts and their statuses; their outcome and aggregate-status updates occur in the same MySQL transaction.
 11. The diagram does not show `Country` as an entity. `USER.account_country`, `SAVED_ADDRESS.country`, and `ORDER_ADDRESS_SNAPSHOT.country` store ISO alpha-2 values as `CHAR(2)`; the approved Country-to-Currency mapping is backend-controlled configuration. API input representation (country names or alpha-2 codes) remains undecided.
-12. Diagram attributes are conceptual references, not a complete physical schema. Comments identify approved schema constraints without implying that DDL or migrations have been implemented. All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT`.
+12. Diagram attributes are logical references, not a complete physical schema. Comments identify approved target constraints; the reviewed implementation is partial, so the diagram does not imply that every field or constraint is migrated. All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT` in the approved design.
 
 ## 3. Relationship Catalogue and Cardinality
 
@@ -267,24 +275,24 @@ Cardinality is stated from the first entity's perspective. The Order–Snapshot 
 
 | Child entity / column | References | Notes |
 |---|---|---|
-| `USER_ROLE.user_id` | `USER.user_id` | User in the role assignment |
-| `USER_ROLE.role_id` | `ROLE.role_id` | Assigned Role |
-| `PRODUCT.category_id` | `CATEGORY.category_id` | Product's required Category |
-| `PRODUCT_PRICE.product_id` | `PRODUCT.product_id` | Price belongs to Product |
+| `USER_ROLE.user_id` | `USER.id` | User in the role assignment |
+| `USER_ROLE.role_id` | `ROLE.id` | Assigned Role |
+| `PRODUCT.category_id` | `CATEGORY.id` | Product's required Category |
+| `PRODUCT_PRICE.product_id` | `PRODUCT.id` | Price belongs to Product |
 | `PRODUCT_PRICE.currency_code` | `CURRENCY.currency_code` | Price denomination |
-| `INVENTORY.product_id` | `PRODUCT.product_id` | Required one-to-one Product stock record; unique |
-| `INVENTORY_TRANSACTION.inventory_id` | `INVENTORY.inventory_id` | Stock movement target |
-| `ORDER.customer_id` | `USER.user_id` | Order owner |
+| `INVENTORY.product_id` | `PRODUCT.id` | Required one-to-one Product stock record; unique |
+| `INVENTORY_TRANSACTION.inventory_id` | `INVENTORY.id` | Stock movement target |
+| `ORDER.customer_id` | `USER.id` | Order owner |
 | `ORDER.order_currency` | `CURRENCY.currency_code` | Order denomination |
-| `ORDER_ITEM.order_id` | `ORDER.order_id` | Parent Order |
-| `ORDER_ITEM.product_id` | `PRODUCT.product_id` | Purchased Product |
-| `PAYMENT_ATTEMPT.order_id` | `ORDER.order_id` | Parent Order |
-| `SAVED_ADDRESS.user_id` | `USER.user_id` | Address owner |
-| `ORDER_ADDRESS_SNAPSHOT.order_id` | `ORDER.order_id` | Parent Order; unique |
-| `CART.user_id` | `USER.user_id` | Cart owner |
-| `CART_ITEM.cart_id` | `CART.cart_id` | Parent Cart |
-| `CART_ITEM.product_id` | `PRODUCT.product_id` | Cart Product |
-| `CHECKOUT_IDEMPOTENCY.customer_id` | `USER.user_id` | Binding owner |
+| `ORDER_ITEM.order_id` | `ORDER.id` | Parent Order |
+| `ORDER_ITEM.product_id` | `PRODUCT.id` | Purchased Product |
+| `PAYMENT_ATTEMPT.order_id` | `ORDER.id` | Parent Order |
+| `SAVED_ADDRESS.user_id` | `USER.id` | Address owner |
+| `ORDER_ADDRESS_SNAPSHOT.order_id` | `ORDER.id` | Parent Order; unique |
+| `CART.user_id` | `USER.id` | Cart owner |
+| `CART_ITEM.cart_id` | `CART.id` | Parent Cart |
+| `CART_ITEM.product_id` | `PRODUCT.id` | Cart Product |
+| `CHECKOUT_IDEMPOTENCY.customer_id` | `USER.id` | Binding owner |
 
 `ORDER_ITEM.currency_code` is a historical snapshot, not a foreign key. Its equality with the parent Order currency is an integrity rule.
 
@@ -292,12 +300,12 @@ Cardinality is stated from the first entity's perspective. The Order–Snapshot 
 
 | Column | References | Why nullable |
 |---|---|---|
-| `INVENTORY_TRANSACTION.user_id` | `USER.user_id` | System-generated transaction has no human performer |
-| `INVENTORY_TRANSACTION.order_id` | `ORDER.order_id` | Manual stock operation is not associated with an Order |
+| `INVENTORY_TRANSACTION.user_id` | `USER.id` | System-generated transaction has no human performer |
+| `INVENTORY_TRANSACTION.order_id` | `ORDER.id` | Manual stock operation is not associated with an Order |
 | `INVENTORY_TRANSACTION.reversal_of_transaction_id` | `INVENTORY_TRANSACTION.id` | Populated only by a Manual Reversal |
 | `INVENTORY_TRANSACTION.restores_transaction_id` | `INVENTORY_TRANSACTION.id` | Populated only by a Cancellation Restoration |
-| `ORDER.cancelled_by` | `USER.user_id` | Automatic expiry has no cancelling User |
-| `CHECKOUT_IDEMPOTENCY.order_id` | `ORDER.order_id` | No resulting Order exists until Checkout succeeds |
+| `ORDER.cancelled_by` | `USER.id` | Automatic expiry has no cancelling User |
+| `CHECKOUT_IDEMPOTENCY.order_id` | `ORDER.id` | No resulting Order exists until Checkout succeeds |
 
 ## 5. Logical Unique Constraints and Indexes
 
@@ -347,8 +355,8 @@ Foreign keys and unique constraints alone do not enforce every confirmed busines
 - Product and Inventory are separate entities with a mandatory one-to-one relationship. Each Product's Inventory starts at zero; stock changes are recorded through Inventory Transactions.
 - Active Category name equality is case-insensitive and accent-sensitive after trimming leading and trailing whitespace. An archived name may be reused; reactivation must reject a conflict. The approved generated-column plus UNIQUE-index strategy is specified above.
 - Each Product/Currency pair has at most one current Product Price record. Existing records are updated in place; no Price History entity or table is introduced for the MVP. Selling Price and Cost Price are nonnegative `DECIMAL(12,2)` values; zero is allowed. `price_version` starts at 1 and increments exactly once for each actual Selling Price change, including reverting to a previous value. Cost Price and other field changes do not increment it; changes to one Currency record do not affect another.
-- Cart Items express purchase intent, not price snapshots or stock reservations. Checkout revalidates current Product status, Selling Price and `price_version`, currency, address, and stock. On `409 PRICE_CHANGED`, the Customer reviews the latest price/version and retries the same Checkout intent and Idempotency Key with the newly observed version(s); the server reads authoritative amounts from the database.
-- `CHECKOUT_IDEMPOTENCY` uses `idempotency_key VARCHAR(128) NOT NULL` and a server-generated SHA-256 `intent_fingerprint BINARY(32)`, retained permanently for the MVP. The fingerprint excludes observed `price_versions` and client-submitted amounts. A `409 PRICE_CHANGED` preserves the binding without creating an Order; `order_id` remains null until successful Checkout. Exact canonical serialization remains deferred.
+- Cart Items express purchase intent, not price snapshots or stock reservations. Checkout revalidates current Product status, Selling Price and `price_version`, currency, address, and stock. On `409 PRICE_CHANGED`, the Customer reviews the latest price/version and submits the changed-price request with a new Idempotency Key; the server reads authoritative amounts from the database.
+- `CHECKOUT_IDEMPOTENCY` uses `idempotency_key VARCHAR(128) NOT NULL` and a server-generated SHA-256 `intent_fingerprint BINARY(32)`, retained permanently for the MVP. Fingerprints use canonical serialization followed by SHA-256; the exact field set and response-storage schema remain open. Same Customer/Key/Request replays the original result, including a completed business rejection; a different request for the same key is rejected. Concurrent same-key requests wait. A completed `409 PRICE_CHANGED` permanently binds the old key, so a changed-price request uses a new key. Temporary system faults may be retried with the same key and fingerprint.
 - A submitted Order has at least one Order Item and exactly one Order Address Snapshot. The Checkout transaction creates the Order, Order Items, Inventory changes, Sales Deduction transactions, consumed Cart Item deletion, snapshot, and Idempotency association together. The Cart remains Active.
 - `ORDER_ITEM.unit_price_snapshot`, product-name snapshot, required `sku_snapshot VARCHAR(64)`, quantity, and `currency_code` preserve confirmed historical purchase information. Its currency must match the parent Order; no separate Currency FK is used.
 - Order Address Snapshots are independent of Saved Addresses. Later edits or deletion of a Saved Address do not change a snapshot.
@@ -358,7 +366,7 @@ Foreign keys and unique constraints alone do not enforce every confirmed busines
 - Inventory Transaction quantities are positive `INT UNSIGNED` values with `IN` or `OUT` direction. Type/direction combinations are validated; stock must not become negative. A non-NULL `idempotency_key VARCHAR(128)` is globally unique; `reason VARCHAR(500)` is nullable; `created_at DATETIME(6)` is UTC with no `updated_at`. Inventory Reference Numbers are unique, system-generated, immutable, and concurrency-safe; generation must not use `COUNT(*) + 1`.
 - Payment Attempt Status is separate from Order Status and aggregate Order Payment Status. At most one attempt per Order may be Pending; its `pending_order_id` strategy is approved under M-09. Payment Attempt finalization and the corresponding aggregate Order Payment Status update occur in the same MySQL transaction. Payment Success Phase 1 / Phase 2 and the strict `success_confirmed_at < payment_deadline` rule remain unchanged.
 - Saved Addresses belong only to their owning Customer. Their country and Order Address Snapshot country use `CHAR(2)` ISO alpha-2. At most one is Default, enforced by the approved generated-column plus UNIQUE-index strategy; deleting the current Default requires designating another valid Default first. Checkout requires a valid designated Default even if another eligible address is selected.
-- Customer/employee role combinations and all data-access restrictions are backend authorization rules, not implied by the ERD.
+- Customer/employee role combinations and all data-access restrictions are backend authorization rules, not implied by the ERD. Enforcement is planned work and is not implemented in the reviewed application.
 
 ## 7. Open Decisions
 
@@ -366,8 +374,8 @@ The following details remain unresolved; they do not reopen confirmed business
 rules or approved physical strategies:
 
 1. Remaining field lengths and exact DDL details not specified by the approved schema reviews.
-2. Exact Checkout Idempotency fingerprint canonical serialization and handling of pre-Order failures other than `409 PRICE_CHANGED`; retention is permanent for the MVP.
-3. Cart quantity upper bounds, inventory-cost historical representation, and Product Image storage/file validation; `image_reference VARCHAR(512)` remains proposed.
+2. Exact Checkout Idempotency fingerprint field set and response-storage schema.
+3. Cart quantity upper bounds, inventory-cost historical representation, and Product Image storage/file validation; `image_reference` length remains open.
 4. SKU format and validation rules.
 5. Country API input representation (country names versus alpha-2 codes).
 6. Allowed Payment Attempt Method Code values; do not infer or add values from the physical `method VARCHAR(32)` field.

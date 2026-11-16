@@ -10,6 +10,18 @@ StockFlow is a personal software development project to build an Inventory and O
 
 This document records 83 requirement decisions made across eight checkpoints. It does not specify the full application implementation or resolve the open questions listed below.
 
+### Task 2.7 implementation status (review snapshot)
+
+This status is evidence about the reviewed implementation, not a change to the
+confirmed business requirements. The Laravel backend and MySQL schema are
+partially implemented; all 23 migrations were applied in the inspected
+environment. Authentication, RBAC, customer isolation, business workflows,
+payment handling, scheduler commands, and most application-level integrity
+rules remain future work. The confirmed optional Product `image_reference`
+requirement is not present in the current migration or live schema and is an
+implementation gap. See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md) for the review
+findings and Human Review decisions.
+
 ## 2. Business Model and User Types
 
 ### Confirmed Requirements
@@ -291,16 +303,14 @@ Changes to one currency record do not affect other currency records.
 information. Checkout submits the version the Customer saw and compares it with
 the current database version.
 - If the version differs, Checkout returns HTTP `409 PRICE_CHANGED` with the
-latest price and version. After reviewing them, the Customer resubmits the
-same Checkout intent and Idempotency Key with the newly observed version(s).
-The backend always reads the authoritative amount from the database and never
-trusts a client-submitted price amount.
-- Confirmation uses the same Checkout Idempotency Key and same Checkout intent.
-A `409 PRICE_CHANGED` does not complete Checkout or consume the key. The key
-remains bound to its Checkout Intent Fingerprint so the Customer can retry with
-the same key and updated observed price versions. Checkout revalidates version
-and current price while holding the required Product Price row locks. Price
-changes and their version increments are atomic.
+latest price and version. This is a completed business rejection bound
+permanently to the original request and key. After reviewing the updated
+price, the Customer must submit the changed-price request with a new
+Idempotency Key. The backend always reads the authoritative amount from the
+database and never trusts a client-submitted price amount.
+- Checkout revalidates version and current price using a concurrency-safe
+strategy. Price changes and their version increments are atomic; exact lock
+ordering remains open.
 - Cart Items are purchase intent, not permanent price snapshots. A successfully
 created Order Item retains the actual purchased `unit_price_snapshot` and
 currency; later Product Price updates do not alter it. No price-version
@@ -311,24 +321,25 @@ snapshot or separate price-confirmation token is required.
 #### Checkout Idempotency and Same Intent
 
 - Each Customer-scoped Idempotency Key is bound to a Checkout Intent
-Fingerprint containing the authenticated Customer ID, Cart Item/Product IDs,
-quantities, selected Shipping Address ID, and other inputs that affect the
-resulting Order.
-- The key is stored as `VARCHAR(128) NOT NULL`; its server-computed SHA-256
-fingerprint is stored as `BINARY(32)`. Checkout Idempotency records are
-permanently retained for the MVP. Exact canonical serialization remains
-deferred.
-- The fingerprint excludes `price_versions` and client-submitted price
-amounts. A price-version change therefore does not change the intent.
-- Reusing the same key with the same fingerprint and updated observed price
-versions may continue Checkout. Reusing the key with a different fingerprint
-is rejected with `409 IDEMPOTENCY_CONFLICT`; changes to Cart Items, quantities,
-the selected address, or other order-affecting inputs require a new key.
-- A `409 PRICE_CHANGED` leaves the key-to-fingerprint binding available for
-retry but does not associate it with a completed Order.
-- After successful Checkout, the idempotency record is associated with the
-resulting Order. Replaying a successful request returns that Order without
-repeating Checkout effects or clearing later Cart Items.
+Fingerprint based on canonical serialization of request-affecting inputs.
+Exactly which fields are included remains open.
+- The fingerprint is produced by canonical serialization followed by SHA-256.
+Equivalent JSON objects with different key ordering produce the same
+fingerprint. The exact canonical field set and response-storage design remain
+open. The key is stored as `VARCHAR(128) NOT NULL`, the fingerprint as
+`BINARY(32)`, and records are retained permanently for the MVP.
+- For the same Customer, the same Key and same Request return the original
+processing result; the same Key with a different Request is rejected. A
+different Key is an independent request. Concurrent requests using the same
+Key wait for the first request to complete and then receive its result.
+- `409 PRICE_CHANGED` permanently binds the old Key to the original request.
+The changed-price request must use a new Key. Business rejections are completed
+results and are replayed; temporary system faults are not completed results
+and may be retried with the same Key and fingerprint.
+- Successful Checkout associates the idempotency record with the resulting
+Order. Replaying a completed successful request returns that Order without
+repeating Checkout effects or clearing later Cart Items. These lifecycle rules
+do not approve response columns, status columns, or other schema fields.
 #### Account Country changes (Questions 61–64)
 
 - **Q61 — Customer Country Modification:** Customers may change their Account
@@ -369,7 +380,12 @@ Default to be designated first.
 - **Q69 — Shipping Address Required Fields:** Each saved Shipping Address
 requires Recipient Full Name, Contact Phone Number, Address Line 1, City / Town, State / Province, Postal Code, and Country. Address Line 2 is optional.
 - **Q70 — Shipping Address Contact Phone:** Each Shipping Address has its own
-required Contact Phone Number, which need not match the Customer Account Phone Number. Different saved addresses may have different contact numbers. The selected address Contact Phone is part of the Order Shipping Address Snapshot; later changes to the saved address or Account Phone do not alter historical Order records.
+required Contact Phone Number. Different saved addresses may have different
+contact numbers. The selected address Contact Phone is part of the Order
+Shipping Address Snapshot; later changes to the saved address do not alter
+historical Order records. Whether a separate Customer Account Phone Number is
+a requirement remains an Open Decision; no account-level phone field is
+approved by this rule.
 - **Q71 — Shipping Address Ownership and Sharing:** Saved Shipping Addresses
 belong exclusively to the Customer who created them. Customers can view, use, modify, and delete only their own saved addresses. Addresses cannot be shared between Customer accounts, even when two Customers use the same physical location.
 - **Q72 — Internal Access to Customer Shipping Addresses:** Admin, Manager,
@@ -461,21 +477,21 @@ Checkout, and another eligible saved address may be selected. The chosen address
 - Customers can retry failed payments, and payment attempts are recorded
 separately. There is no fixed retry attempt limit, but retries must occur within the original order payment validity period.
 - Each Order may have at most one Pending Payment Attempt. Creating an attempt
-locks the Order, checks eligibility and existing attempts, then creates it. A
-Pending attempt with `success_confirmed_at` still blocks another. Failed attempts
-may be retried without a fixed count while the Order remains eligible within its
-original payment period. Payment Failure cannot mark an attempt Failed after its
-success marker is persisted.
+must check eligibility and existing attempts transactionally. A Pending
+attempt with `success_confirmed_at` still blocks another. Failed attempts may
+be retried without a fixed count while the Order remains eligible within its
+original payment period. Payment Failure cannot mark an attempt Failed after
+its success marker is persisted. Exact lock ordering remains open.
 - A Payment Attempt stores a required `method VARCHAR(32)` and
 `idempotency_key VARCHAR(128)`. Keys are compared case-sensitively and unique
 within their Order. Do not infer allowed Method Code values.
-- Payment Success uses two transactions. Phase 1 locks Order before Attempt,
-validates eligibility/deadline, stores server-generated `success_confirmed_at`,
-and commits. Phase 2 separately locks Order before Attempt, finalizes the attempt
-as Paid, and updates aggregate Order Payment Status. If Phase 2 fails, the
-success marker remains, the attempt is not marked Failed, and HTTP `202 Accepted`
-indicates finalization is incomplete. A later recovery completes Phase 2 without
-simulating success again.
+- Payment Success uses two transactions. Phase 1 validates
+eligibility/deadline, stores server-generated `success_confirmed_at`, and
+commits. Phase 2 separately finalizes the attempt as Paid and updates aggregate
+Order Payment Status. If Phase 2 fails, the success marker remains, the attempt
+is not marked Failed, and HTTP `202 Accepted` indicates finalization is
+incomplete. A later recovery completes Phase 2 without simulating success
+again. Exact lock ordering remains open.
 - The 24-hour payment validity period starts at successful order creation and
 uses the original order creation timestamp. Failures and retries do not reset or extend the deadline.
 - If payment has not succeeded within 24 hours, the order is automatically
@@ -485,29 +501,24 @@ cancelled. The customer cannot continue payment attempts against that order.
 Sales Deduction, linked to that deduction; an Order may have multiple such
 pairs. Restoration processing is idempotent. Expiry cancellation and payment
 success must be concurrency-safe.
-### Payment Finalization Recovery and Expiry Scheduling
+### Payment Finalization Recovery and Expiry (Planned Work)
 
-- Payment Finalization Recovery and Payment Expiry are separate Laravel
-Scheduler Artisan Commands, each scheduled every minute. Queue infrastructure is
-not required for the MVP.
-- Finalization Recovery scans attempts where `success_confirmed_at IS NOT NULL`
-and `attempt_status = Pending`, then retries the same idempotent Phase 2 process
-with Order-before-Payment-Attempt locking. Temporary database, connection, or
-deadlock failures leave the success marker intact for a later retry. Persistent
-invariant failures retain the successful event and are logged/alerted to
-internal operators. No finite retry cap discards a valid success event.
-- Payment Expiry scans Orders past their original 24-hour deadline that are
-eligible for expiry. It locks Order first and then related Payment Attempts. If a
-valid success marker exists strictly before the deadline, the Order is not
-expired and Recovery completes finalization. A marker at or after the deadline
-does not qualify. Otherwise the Order is automatically
+- Payment Finalization Recovery and Payment Expiry automation are planned
+application work. Command/queue mechanism, cadence, batching, and scheduler
+operations are not yet decided; queue infrastructure is not a confirmed
+requirement.
+- Finalization Recovery must retry the same idempotent Phase 2 process without
+re-simulating success. Temporary failures leave the success marker intact for
+retry. Persistent invariant failures must retain the successful event and be
+surfaced to operators; alerting and retry policy details remain open.
+- Payment Expiry processes Orders past their original 24-hour deadline that
+are eligible for expiry. If a valid success marker exists strictly before the
+deadline, the Order is not expired and Recovery completes finalization. A marker
+at or after the deadline does not qualify. Otherwise the Order is automatically
 cancelled, remaining Pending attempts become Failed with
 `failure_reason = order_expired`, stock is restored, and Cancellation Restoration
 records are created. These expiry cancellation changes occur in one transaction
-and can be retried during a later scan.
-- The two commands use consistent lock ordering and idempotent operations.
-Scheduler overlap prevention may be used, but database locks and idempotency are
-the correctness guarantees.
+and can be retried. Exact lock ordering and concurrency controls remain open.
 
 ## 5. Order and Payment Lifecycle
 
@@ -704,10 +715,11 @@ creation and is not generated or modifiable afterward.
 availability, audit retention, accessibility, and supported environments; no numerical non-functional targets are confirmed.
 - Define privacy, account recovery, and session behavior for customer
 registration and login where needed for MVP workflows.
-- Exact Checkout Idempotency fingerprint canonical serialization, detailed
-concurrency handling, and behavior for failures before Order creation other
-than `409 PRICE_CHANGED` remain unresolved. The key and fingerprint storage
-formats and permanent MVP retention are approved.
+- Exact Checkout Idempotency fingerprint field set and response-storage schema
+remain unresolved. Exact lock ordering is also open. Canonical serialization
+followed by SHA-256, same-key replay/rejection behavior, concurrent same-key
+waiting, completed business-rejection replay, temporary-system-fault retry
+behavior, and permanent MVP retention are confirmed.
 
 ### Deferred / out of current MVP scope
 

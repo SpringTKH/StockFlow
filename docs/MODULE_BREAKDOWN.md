@@ -5,6 +5,12 @@
 
 This document uses [REQUIREMENTS.md](./REQUIREMENTS.md) as the authority for confirmed business behavior. The six approved Task 2.5 schema reviews and approved transaction/locking decisions recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) are authoritative; other draft API details remain unapproved unless separately confirmed.
 
+**Implementation status:** These are target responsibilities and ownership
+boundaries, not evidence that Laravel modules or services already exist.
+Authentication, authorization, customer isolation, and business workflows are
+planned work. Detailed lock ordering remains an Open Decision under the Task
+2.7 Human Review Decision Register.
+
 ## 1. Module Responsibility Matrix
 
 ### 1.1 Identity & Access
@@ -54,7 +60,7 @@ Product & Category must not directly access or modify Inventory's internal persi
 
 - **Purpose:** Own Orders and their lifecycle, including the durable record of what was purchased.
 - **Responsibilities and owned rules:** Create Orders and Order Items; preserve price, currency, fee, and address snapshots; Order ownership/read boundaries; Order Status transitions; cancellation eligibility and reason requirements.
-- **Data owned:** Orders, Order Items, Order Status, Order snapshots, Checkout Idempotency records, and aggregate Order Payment Status. Checkout Idempotency records retain the Customer-scoped intent fingerprint after `409 PRICE_CHANGED` and are associated with the Order after successful Checkout. Order Status, aggregate Order Payment Status, and Payment Attempt Status are separate concepts.
+- **Data owned:** Orders, Order Items, Order Status, Order snapshots, Checkout Idempotency records, and aggregate Order Payment Status. A successful Checkout associates its idempotency record with the Order. The idempotency lifecycle also replays completed business rejections; response storage is not specified. Order Status, aggregate Order Payment Status, and Payment Attempt Status are separate concepts.
 - **Information/operations exposed:** Owner-controlled Order creation and Order lifecycle operations; order views filtered for the caller; order context needed by payment and fulfilment workflows.
 - **Dependencies:** Checkout coordinates creation and idempotency behavior; Product & Category provides validated purchase prices/product state; Shipping Address provides eligibility and selected address data; Inventory provides deduction/restoration operations; Payment Simulation provides attempt outcomes for Order Management to update aggregate Payment Status.
 - **Must not control:** Current Product Price records; stock balances or Inventory Transactions; Payment Attempt records; reusable Saved Address lifecycle; Cart state.
@@ -93,14 +99,21 @@ The application workflow layer coordinates specific cross-module use cases. It i
 - Calls each owner for that owner's rule and state change.
 - Does not own Product, Inventory, Address, Order, Payment Attempt, or Cart data.
 - Must preserve the all-or-nothing successful Checkout business invariant: no Order without its required stock deduction and no stock deduction without a successfully created Order. The approved implementation boundary is one MySQL transaction containing the Order, Order Items, deductions, snapshots, consumed Cart Item deletions, and Checkout Idempotency association.
-- Coordinates `409 PRICE_CHANGED` confirmation and same-key retry behavior without trusting a client-submitted price amount.
-- Ensures the Customer-scoped Checkout Idempotency binding survives `409 PRICE_CHANGED`; a successful replay returns the original Order and does not clear Cart Items added afterward.
+- Coordinates `409 PRICE_CHANGED` responses and new-key submission after the Customer reviews the changed price; it never trusts a client-submitted price amount.
+- Ensures a `409 PRICE_CHANGED` permanently binds the old key to the original request. A changed-price request uses a new key. A completed successful replay returns the original Order and does not clear Cart Items added afterward.
+- Applies the confirmed Checkout idempotency principles: same Customer + same Key + same Request replays the original processing result; same Key + different Request is rejected; different Keys are independent. Concurrent same-key requests wait for the first result. Completed business rejections are replayed; temporary system faults may retry with the same key and fingerprint.
+- Uses canonical request serialization followed by SHA-256; equivalent JSON key ordering yields the same fingerprint. Exact canonical field set and response-storage schema remain open. No response or status columns are implied here.
 
 ### Cancellation and Expiry Coordination
 
 Order Management owns cancellation eligibility and Order Status; Inventory owns restoration; Payment Simulation owns Payment Attempts. A focused cancellation/expiry workflow may coordinate these owners so the Order cancellation and all per-Sales-Deduction restorations form one non-partial, idempotent business outcome. Payment expiry also coordinates with Payment Simulation so a success/expiry race is handled safely.
 
-The approved cancellation and expiry design uses a MySQL transaction, Order-before-Payment-Attempt locking where applicable, deterministic Inventory lock ordering, and idempotent per-Sales-Deduction restoration. Payment expiry and Payment Finalization Recovery use separate every-minute scheduler commands. These are approved design decisions, not claims of implementation.
+Cancellation and expiry use the approved all-or-nothing transaction boundaries
+and idempotent per-Sales-Deduction restoration. Payment expiry and Payment
+Finalization Recovery are planned application work. Their scheduling or
+execution mechanism, cadence, and operational details remain open, as do exact
+lock ordering and related concurrency details. These workflow responsibilities
+are not claims of implementation.
 
 ## 3. Data Ownership Matrix
 

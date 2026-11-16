@@ -419,12 +419,21 @@ The following operations use the approved database transaction boundaries. Each 
 
 - Successful Checkout creates the Order and Order Items, Sales Deduction Inventory Transactions, Order Address Snapshot, consumed Cart Item deletions, and Checkout Idempotency Order association in one database transaction.
 - Critical information is revalidated inside the transaction.
-- The Parent Cart is locked before accessing or modifying its Cart Items.
+- The Parent Cart and its Cart Items are locked as required within the
+transaction; their lock acquisition order remains open.
 - Relevant Customer, Saved Address, Category, Product, and Inventory records are locked.
 - The transaction revalidates Product and Category activity, current Product Price versions and Selling Prices, Customer country and currency, address ownership and eligibility, and stock.
 - The transaction locks relevant Product Price rows and revalidates their current `price_version` and Selling Price. Selling Price and its version change atomically.
-- Each Customer-scoped Idempotency Key is bound to an intent fingerprint that includes the Customer, Cart Item/Product identifiers and quantities, selected address, and other Order-affecting inputs; it excludes `price_versions` and client-submitted amounts.
-- If the submitted version is stale, Checkout returns `409 PRICE_CHANGED` with the latest Selling Price and version. The key-to-fingerprint binding remains available, no Order or stock deduction occurs, and Cart Items are not cleared. After reviewing the latest information, the Customer resubmits the same Checkout intent and key with the newly observed version(s) in `price_versions`. The backend never trusts a client-submitted price amount.
+- Each Customer-scoped Idempotency Key is permanently bound to its original
+request and fingerprint. Fingerprints use canonical serialization followed by
+SHA-256, so equivalent business data has the same fingerprint regardless of
+JSON property ordering. The exact fingerprint field composition remains open.
+- If the submitted version is stale, Checkout returns `409 PRICE_CHANGED` with
+the latest Selling Price and version. This is a completed business rejection
+permanently bound to the original request and key. No Order or stock deduction
+occurs, and Cart Items are not cleared. After reviewing the latest information,
+the Customer must submit a new request with a new Idempotency Key. The backend
+never trusts a client-submitted price amount.
 - The transaction creates the Order, Order Items, Sales Deduction Inventory Transactions, and Order Address Snapshot.
 - Inventory is deducted and only Cart Items consumed by this Checkout are removed within the same transaction. The Cart remains Active; failed Checkout preserves the Cart.
 - Customer confirmation is required before Checkout can proceed when prices have changed.
@@ -432,9 +441,13 @@ The following operations use the approved database transaction boundaries. Each 
 
 #### Payment Attempt Creation
 
-- Creation uses one transaction and locks the Order before checking or creating a Payment Attempt.
+- Creation uses one transaction, locks the Order and relevant Payment Attempt
+records, and revalidates eligibility and existing attempts. Their lock
+acquisition order remains open.
 - At most one Pending attempt may exist per Order. A Pending attempt with `success_confirmed_at` still blocks another attempt. A new attempt is allowed after previous attempts are Failed if the Order remains eligible and within the original deadline.
-- Paid, expired, and cancelled Orders cannot accept attempts. Concurrent creation requests serialize through the Order lock.
+- Paid, expired, and cancelled Orders cannot accept attempts. Concurrent
+creation requests serialize through database locking and transaction
+validation.
 
 #### Manual Inventory Operations
 
@@ -445,17 +458,23 @@ The following operations use the approved database transaction boundaries. Each 
 #### Payment Failure
 
 - Payment Failure uses one database transaction.
-- The transaction locks the Order before the Payment Attempt and revalidates that the Order and attempt are eligible for failure processing.
+- The transaction locks the Order and Payment Attempt as required and
+revalidates their eligibility for failure processing. The lock acquisition
+order remains open.
 - It changes a Pending Payment Attempt to Failed and updates the aggregate Order Payment Status atomically.
 - Payment Failure rejects an attempt with `success_confirmed_at` already persisted; a valid success event cannot be marked Failed.
-- Payment Failure coordinates with Payment Expiry through the shared Order-before-Payment-Attempt lock order. If expiry has taken effect, the attempt is not independently changed; expiry marks remaining Pending attempts as Failed with `failure_reason = order_expired`.
+- Payment Failure coordinates with Payment Expiry through transactional
+validation and locking. If expiry has taken effect, the attempt is not
+independently changed; expiry marks remaining Pending attempts as Failed with
+`failure_reason = order_expired`.
 - Paid and Failed Payment Attempts are terminal and cannot be reopened. Payment failure does not cancel the Order or restore inventory.
 
 #### Order Cancellation
 
 - Order Cancellation uses one database transaction.
-- The Order is locked first, and cancellation eligibility and current Order Status are validated after locking.
-- Affected Inventory records are locked in ascending `inventory_id` order.
+- The Order and affected Inventory records are locked as required within the
+transaction. Cancellation eligibility and current Order Status are
+revalidated; the lock acquisition order remains open.
 - For each Sales Deduction on the Order, the transaction creates at most one corresponding Cancellation Restoration, links it through `restores_transaction_id`, and restores that deduction's quantity. It then updates Order Status and cancellation attribution.
 - Duplicate restoration is prevented through Order locking, state validation, and database uniqueness constraints.
 - `restores_transaction_id` is separate from `reversal_of_transaction_id`.
@@ -463,17 +482,29 @@ The following operations use the approved database transaction boundaries. Each 
 #### Payment Success
 
 - Payment Success uses the approved two-phase persistence design.
-- Phase 1 and Phase 2 are separate database transactions. Phase 1 locks the Order before the Payment Attempt, validates Order eligibility and the deadline, generates the server-side `success_confirmed_at` value, and commits that persisted confirmation.
-- Phase 2 runs in a separate database transaction, locks the Order before the Payment Attempt, finalizes the Payment Attempt, and updates the Order Payment Status.
+- Phase 1 and Phase 2 are separate database transactions. Phase 1 locks the
+Order and relevant Payment Attempt records, validates Order eligibility and
+the deadline, generates the server-side `success_confirmed_at` value, and
+commits that persisted confirmation.
+- Phase 2 runs in a separate database transaction, locks the Order and
+relevant Payment Attempt records, finalizes the Payment Attempt, and updates
+the Order Payment Status. The lock acquisition order remains open.
 - If Phase 2 fails, the Phase 1 success confirmation remains committed and can be used by a later finalization retry.
 - Phase 2 failure does not mark the attempt Failed or discard the success marker. The API returns `202 Accepted` when a successful event is persisted but finalization remains incomplete; this does not mean the attempt is already Paid.
 - Order Status remains Pending after successful payment.
 - Only a persisted success confirmation with `success_confirmed_at < payment_deadline` qualifies and must be respected by expiry handling.
-- A separate Laravel Scheduler Artisan Command runs every minute. It scans attempts with non-null `success_confirmed_at` and Pending status, then retries the same idempotent Phase 2 flow, preserving Order-before-Payment-Attempt locking. Temporary database, connection, or deadlock failures leave the marker for a later scan. Persistent invariant failures retain the successful event and are logged/alerted to internal operators. No retry cap discards a valid success event; Queue infrastructure is not required.
+- Automated Payment Success finalization/recovery is Planned Work. It must be
+able to retry the same idempotent Phase 2 flow using concurrency-safe locking;
+its execution mechanism and cadence remain open. Temporary database,
+connection, or deadlock failures must not discard the committed success
+marker. Persistent invariant failures retain the successful event and are
+logged or alerted to internal operators. No retry cap may discard a valid
+success event.
 
 #### Payment Expiry
 
-- Payment Expiry locks the Order and then its related Payment Attempts.
+- Payment Expiry locks the Order and its related Payment Attempts as required;
+the lock acquisition order remains open.
 - The deadline and current Order Status are rechecked after obtaining locks.
 - If a valid persisted success confirmation exists with `success_confirmed_at < payment_deadline`, the Order is not expired.
 - Otherwise, the transaction cancels the Order, creates one Cancellation Restoration for each Sales Deduction, and marks remaining Pending Payment Attempts as Failed with `failure_reason = order_expired`.
@@ -491,11 +522,19 @@ The following operations use the approved database transaction boundaries. Each 
 
 ### 6.2 Concurrency Control and Locking
 
-The per-operation locking principles below are approved. Broader global lock ordering beyond these documented flows remains an implementation detail to validate.
+Pessimistic Row Locking remains the approved concurrency-control approach for
+inventory-sensitive operations. Relevant records must be locked and their
+business state revalidated within the applicable transaction. The final lock
+acquisition ordering across related records and tables is an **Open Decision**;
+it requires a later technical design and concurrency review. This document
+does not prescribe or approve a replacement sequence.
 
 - Inventory-sensitive operations use Pessimistic Row Locking.
-- Every Cart mutation locks the Parent Cart before processing Cart Items.
-- Active Cart creation/re-enabling locks the owning Customer User and reuses an existing Active Cart if one exists.
+- Every Cart mutation locks the Parent Cart and relevant Cart Items as
+required; the acquisition order is open.
+- Active Cart creation/re-enabling locks the owning Customer User as required
+and reuses an existing Active Cart if one exists. The order of acquiring User
+and Cart locks remains open.
 - At most one Active Cart per User is enforced by the approved generated
 `active_user_id` plus UNIQUE-index strategy.
 - At most one Default Saved Address per User is enforced by the approved
@@ -506,13 +545,18 @@ case-insensitively and accent-sensitively.
 - Checkout locks relevant Product and Category records and revalidates them.
 - Checkout locks the Customer User Row and selected Saved Address Row and revalidates them.
 - Order locking is used for cancellation, payment success, payment failure, payment expiry, and order status transitions.
-- Multi-row Inventory locks are acquired in ascending `inventory_id` order.
-- All multi-row operations use deterministic, repeatable lock acquisition order.
+- Multi-row Inventory records are locked as required; their acquisition order
+remains open.
+- The final lock acquisition order for multi-row operations remains open
+pending technical design and concurrency review.
 - Eligible database deadlock errors use bounded retries.
 - Each retry reruns the entire transaction, reacquires locks, and rereads data.
 - Business validation failures are not retried.
 - External side effects must not occur before transaction commit.
-- Checkout and Account Country changes must use a consistent lock acquisition order for Customer User and Parent Cart records to avoid lock-order inversion. The final ordering must preserve the approved Cart mutation and Country change transaction rules.
+- Checkout and Account Country changes must preserve their approved
+transaction and business consistency rules while locking relevant Customer
+User, Cart, and other records as required. The acquisition order across these
+records remains open pending technical design and concurrency review.
 
 ### 6.3 Idempotency and Duplicate Prevention
 
@@ -531,14 +575,24 @@ non-NULL. System-generated transactions may have a NULL key.
 - The Frontend generates a UUID Checkout Idempotency Key scoped to the Customer for each logical Checkout.
 - `idempotency_key` is stored as `VARCHAR(128) NOT NULL`; its server-computed
 SHA-256 intent fingerprint is stored as `BINARY(32)`.
-- Checkout Idempotency records are permanently retained for the MVP. Exact
-fingerprint canonical serialization remains deferred.
-- The same Key must be reused for retries, while a new Checkout uses a new Key.
-- The key is bound to a fingerprint of the Customer, Cart Item/Product identifiers and quantities, selected address, and other Order-affecting inputs. `price_versions` and client-submitted amounts are excluded.
-- The same Customer-scoped Key and fingerprint returns the originally created Order after success. Observed `price_versions` may change without changing the fingerprint.
-- A `409 PRICE_CHANGED` leaves the key-to-fingerprint binding available for retry, without an Order association. A changed Cart, quantity, selected address, or other Order-affecting input requires a new key; reusing the old key returns `409 IDEMPOTENCY_CONFLICT`.
-- Exact fingerprint canonical serialization and behavior for pre-Order failures other than `409 PRICE_CHANGED` remain open; permanent MVP retention and the same-intent concurrency/retry behavior are approved.
-- Concurrent requests using the same Key must not create duplicate Orders or deduct inventory twice.
+- Checkout Idempotency records are permanently retained for the MVP.
+- Fingerprints use canonical serialization followed by SHA-256. Equivalent
+business data produces the same fingerprint regardless of JSON property
+ordering. The exact fingerprint field composition remains open.
+- The same Customer, Key, and Request returns the original processing result,
+including any completed business rejection. The same Customer and Key with a
+different Request is rejected; a different Key represents an independent
+request.
+- A completed `409 PRICE_CHANGED` permanently binds the original Key to the
+original Request and rejection. After reviewing the updated price, proceeding
+requires a new request with a new Key. Other completed business rejections also
+permanently bind the Key and Request, and their original results are replayed.
+- Temporary system faults are not completed business results and may be
+retried with the same Key and fingerprint.
+- Concurrent requests using the same Key wait for the first request to
+complete, then return its result.
+- Exact fingerprint field composition and response-storage schema remain open;
+these rules do not approve response or status columns.
 
 #### Other Duplicate Prevention
 
@@ -552,9 +606,13 @@ and compared case-sensitively.
 Payment Attempt statuses are Pending, Paid, and Failed. Pending can transition to Paid or Failed; Paid and Failed are terminal states. Retrying payment creates a new Payment Attempt, and existing attempts are not overwritten. Payment Simulation owns Payment Attempt records and statuses; Order Management owns aggregate Order Payment Status and Order Status.
 
 - `success_confirmed_at` is generated by the Backend, not the Frontend.
-- Payment Success Phase 1 and Phase 2 are separate database transactions; each locks the Order before the Payment Attempt.
+- Payment Success Phase 1 and Phase 2 are separate database transactions; each
+locks the Order and relevant Payment Attempt records as required. Their lock
+acquisition order remains open.
 - Phase 1 commits `success_confirmed_at`. If Phase 2 fails, this committed confirmation remains available for a later finalization retry.
-- Payment Expiry also locks the Order before related Payment Attempts to serialize the critical payment-success and expiry decision.
+- Payment Expiry locks the Order and related Payment Attempts as required to
+serialize the critical payment-success and expiry decision. The lock
+acquisition order remains open.
 - Payment failure does not cancel the Order or restore inventory.
 - Payment Expiry marks remaining Pending attempts as Failed with `failure_reason = order_expired`.
 - Order Payment Status aggregation follows the approved precedence: Paid > Pending > Failed > Unpaid.
@@ -604,9 +662,24 @@ Idempotency keys are required for operations where repeated requests could creat
 
 Rules:
 
-- For Checkout, a `409 PRICE_CHANGED` preserves the Customer-scoped key-to-fingerprint binding without associating it with an Order. After reviewing the latest price and version, the Customer may resubmit the same Checkout intent with the newly observed version(s) in `price_versions` and the same key. After successful Checkout, the same key and fingerprint replay the resulting Order; reusing it for a different Checkout intent returns `409 IDEMPOTENCY_CONFLICT`.
+- For Checkout, the same Customer, Key, and Request returns the original
+processing result, including a completed business rejection. Reusing the same
+Customer-scoped Key for a different Request is rejected; a different Key is an
+independent request. Concurrent requests using the same Key wait for the first
+request to complete, then return its result.
+- A completed `409 PRICE_CHANGED` permanently binds the original Key to the
+original Request and rejection. After reviewing the updated price, the
+Customer must submit a new request with a new Key. Other completed business
+rejections also permanently bind the Key and Request and are replayed.
+- Temporary system faults are not completed results and may be retried with
+the same Key and fingerprint. Fingerprints use canonical serialization
+followed by SHA-256, with equivalent business data producing the same
+fingerprint regardless of JSON property ordering. Exact fingerprint field
+composition and response-storage schema remain open.
 - For Manual Inventory Operations and Payment Attempt creation, the same key and payload returns the original committed result; using the same key with a different payload returns `409 IDEMPOTENCY_CONFLICT`.
-- The successful Checkout Order association is committed only with the associated business transaction; a `409 PRICE_CHANGED` binding remains available without an Order association.
+- The successful Checkout Order association is committed only with the
+associated business transaction. A completed `409 PRICE_CHANGED` has no Order
+association, but its original Key and Request remain permanently bound.
 
 ### 7.2 Authentication & Authorization API
 
@@ -676,7 +749,9 @@ remains undecided. The stored Account Country is `CHAR(2)` ISO alpha-2.
 Rules:
 
 - Validate `country` against the supported country list.
-- Lock the Customer User and update Account Country plus its derived default currency in one database transaction.
+- In one database transaction, lock and revalidate the Customer User and
+relevant Cart records as required, then update Account Country and its derived
+default currency. The lock acquisition order remains open.
 - Clear Active Cart Items in that transaction if and only if the derived default currency changes. A country change that leaves currency unchanged does not clear the Cart.
 - Notify the Customer after successful commit. Do not automatically modify Saved Addresses; a Saved Address whose country does not match Account Country is ineligible for Checkout.
 - Existing Orders and snapshots remain unchanged; no FX conversion occurs.
@@ -835,7 +910,8 @@ the upper quantity limit remains open.
 - Cart Items represent purchase intent, not permanent price snapshots. Cart operations do not reserve stock or lock Product prices.
 - Customers may update or remove Cart Items even if the associated Product or Category has been Archived.
 - The Cart may display Archived and Out of Stock items. Checkout performs authoritative validation.
-- Cart mutations must lock the parent Cart before modifying Cart Items.
+- Cart mutations must lock and revalidate the parent Cart and relevant Cart
+Items within the transaction. Their lock acquisition order remains open.
 
 #### 7.5.2 Checkout
 
@@ -870,10 +946,9 @@ Checkout rules:
 - Archived Products or Categories block checkout until the affected Cart Items are removed.
 - Insufficient stock blocks checkout.
 - If the submitted version differs from the current database version, the API returns `409 PRICE_CHANGED` with the latest Selling Price and version for affected items.
-- After reviewing the latest Selling Price and version returned by `409 PRICE_CHANGED`, the Customer resubmits the same Checkout intent and Idempotency Key with the newly observed version(s) in `price_versions`; the backend uses its current database price and never trusts a client-submitted amount.
-- A `409 PRICE_CHANGED` response leaves the Customer-scoped key-to-fingerprint binding available, without associating it with a completed Order. No Order, stock deduction, or Cart clearing effect occurs. The Customer resubmits with the same key and intent.
-- Before committing, the backend revalidates all relevant business data, including Cart contents, Product and Category status, stock, current price/version under Product Price row locks, currency, and address ownership and eligibility. If the price changes again, another confirmation is required.
-- The fingerprint includes the Customer, Cart Item/Product identifiers and quantities, selected address, and other Order-affecting inputs; it excludes `price_versions` and client-submitted amounts.
+- A completed `409 PRICE_CHANGED` permanently binds the original Customer-scoped Key to the original Request and rejection. No Order, stock deduction, or Cart clearing effect occurs. After reviewing the updated price, the Customer must submit a new request with a new Idempotency Key.
+- Before committing, the backend revalidates all relevant business data, including Cart contents, Product and Category status, stock, current price/version under Product Price row locks, currency, and address ownership and eligibility. If the price changes again, Checkout returns another completed `409 PRICE_CHANGED`; proceeding requires a new key after review.
+- Checkout fingerprints use canonical serialization followed by SHA-256. Equivalent business data produces the same fingerprint regardless of JSON property ordering. The exact fingerprint field composition remains open.
 - Successful checkout creates an Order with Order Status `Pending` and Payment Status `Unpaid`.
 - The payment deadline is 24 hours after successful Order creation. Retries do not extend it.
 - Stock is deducted immediately and Sales Deduction transactions are created.
@@ -888,8 +963,16 @@ Checkout rules:
 
 Idempotency rules:
 
-- Same Customer-scoped key and fingerprint, including updated observed versions: return the original Order after success, or continue Checkout if no Order has been associated yet.
-- Reusing a key for a different fingerprint returns `409 IDEMPOTENCY_CONFLICT`.
+- The same Customer, Key, and Request returns the original processing result;
+  the same Key with a different Request is rejected; a different Key is
+  independent. Concurrent same-key requests wait for the first request to
+  complete, then return its result.
+- Completed business rejections, including `409 PRICE_CHANGED`, permanently
+  bind the original Key and Request and are replayed. A changed-price request
+  after `409 PRICE_CHANGED` requires a new Key.
+- Temporary system faults are not completed business results and may be
+  retried with the same Key and fingerprint. The response-storage schema
+  remains an Open Decision; no response or status columns are implied.
 
 #### 7.5.3 Order List and Details
 
@@ -929,7 +1012,10 @@ Cancellation rules:
 - Each Sales Deduction is restored by at most one Cancellation Restoration linked to that specific deduction; multiple pairs may exist for an Order.
 - The original Sales Deduction transactions are preserved and linked to their corresponding Cancellation Restoration records.
 - Automatic cancellation caused by payment expiry is a backend process, not a Customer-facing cancellation endpoint.
-- Cancellation is performed in one database transaction: lock Order, lock affected Inventory rows in ascending `inventory_id` order, restore each Sales Deduction once, create the corresponding Cancellation Restoration records, and update Order status and attribution.
+- Cancellation is performed in one database transaction: lock and revalidate
+the Order and affected Inventory records, restore each Sales Deduction once,
+create the corresponding Cancellation Restoration records, and update Order
+status and attribution. Lock acquisition order remains open.
 - Status guards and database uniqueness constraints prevent duplicate restoration.
 
 #### 7.5.5 Order Status Transition
@@ -1008,12 +1094,19 @@ Request:
 Rules:
 
 - A new attempt starts with status `Pending`.
-- The transaction locks the Order before checking or creating attempts. At most one Pending attempt may exist per Order; one with `success_confirmed_at` still blocks creation of another.
+- The transaction locks and revalidates the Order and relevant Payment Attempt
+records as required. At most one Pending attempt may exist per Order; one with
+`success_confirmed_at` still blocks creation of another. Lock acquisition
+order remains open.
 - Each retry creates a new Payment Attempt; a terminal attempt is not reopened.
 - A retry is allowed while the original Order payment window remains valid and the Order is eligible for payment.
 - The 24-hour deadline is not extended by retries.
 - A cancelled, expired, or already-paid Order cannot accept another Payment Attempt.
-- Payment Failure locks Order before Attempt and rejects an attempt with `success_confirmed_at` already persisted. It changes a Pending attempt to Failed and updates aggregate Order Payment Status atomically; it does not cancel the Order or restore inventory.
+- Payment Failure locks and revalidates the Order and Attempt as required and
+rejects an attempt with `success_confirmed_at` already persisted. It changes a
+Pending attempt to Failed and updates aggregate Order Payment Status
+atomically; it does not cancel the Order or restore inventory. Lock
+acquisition order remains open.
 - Idempotency is scoped to the Order. Same key and same request replay the original result; same key with a different request returns `409 IDEMPOTENCY_CONFLICT`.
 
 #### 7.6.4 Simulate Payment Success
@@ -1028,8 +1121,12 @@ On successful finalization:
 
 Payment success uses two coordinated database phases:
 
-1. Phase 1 locks the Order and Payment Attempt, validates eligibility and deadline, persists the server-generated `success_confirmed_at`, and commits.
-2. Phase 2 separately locks the Order and Payment Attempt, finalizes the attempt as `Paid`, and updates the Order Payment Status.
+1. Phase 1 locks and revalidates the Order and Payment Attempt as required,
+validates eligibility and deadline, persists the server-generated
+`success_confirmed_at`, and commits.
+2. Phase 2 separately locks and revalidates the Order and Payment Attempt as
+required, finalizes the attempt as `Paid`, and updates the Order Payment
+Status. The lock acquisition order remains open.
 
 If Phase 1 succeeds but Phase 2 cannot complete, the persisted success event remains available for later finalization. The API should return `202 Accepted` with a pending finalization indication rather than falsely reporting completed payment. Retrying finalization must not simulate payment again.
 
@@ -1062,15 +1159,20 @@ attempt outcomes with Order Management for aggregate updates.
 
 #### 7.6.7 Payment Expiry
 
-Payment expiry is an automated backend operation, not a Customer API endpoint. A separate Laravel Scheduler Artisan Command runs every minute and scans eligible Orders past their original 24-hour deadline.
+Payment expiry is an automated backend operation, not a Customer API endpoint.
+Automated Payment Expiry processing is Planned Work. Its execution mechanism
+and cadence remain open.
 
 - The payment deadline is fixed at Order creation plus 24 hours.
-- Expiry locks the Order before locking its Payment Attempts.
+- Expiry locks the Order and its Payment Attempts as required; the lock
+acquisition order remains open.
 - A payment qualifies only when `success_confirmed_at < payment_deadline`. A success at the deadline or later does not qualify.
-- If no qualifying success event exists when expiry takes effect, expiry wins: in one transaction the Order is cancelled, stock is restored, Cancellation Restoration transactions are created, and all still-Pending Payment Attempts are marked `Failed` with `failure_reason = order_expired`. Failed processing can be retried by a later scan.
+- If no qualifying success event exists when expiry takes effect, expiry wins: in one transaction the Order is cancelled, stock is restored, Cancellation Restoration transactions are created, and all still-Pending Payment Attempts are marked `Failed` with `failure_reason = order_expired`. Failed processing remains recoverable through later processing.
 - Automatic expiry sets `cancelled_by` to `NULL`.
-- Scheduler overlap prevention may be used, but database locks and idempotency provide correctness; Queue infrastructure is not required.
-- Payment success and expiry use the same Order → Payment Attempt lock order to serialize competing operations.
+- Transactional locking and idempotency preserve concurrency safety. Concurrent
+execution and overlap prevention strategy remain open.
+- Payment success and expiry use transactional locking and validation to
+serialize competing operations. Their lock acquisition order remains open.
 - Expired Orders cannot accept further Payment Attempts.
 
 Expected payment conflicts include `409 ORDER_EXPIRED`, `ORDER_CANCELLED`, `ORDER_ALREADY_PAID`, `PAYMENT_ATTEMPT_ALREADY_PAID`, `PAYMENT_ATTEMPT_ALREADY_FAILED`, `PAYMENT_SUCCESS_ALREADY_CONFIRMED`, and `IDEMPOTENCY_CONFLICT`, in addition to standard authentication, authorization, not-found, and validation errors.
@@ -1102,7 +1204,10 @@ use country names or alpha-2 codes.
 - Shipping Address Country is distinct from Account Country. For checkout, the selected Shipping Address Country must match the Customer's Account Country.
 - Customers may select an eligible Saved Address at checkout. If no address is specified, checkout uses the Default Saved Address.
 - Setting an address as Default automatically demotes the previous Default Address.
-- Default Address changes lock the Customer User and unset the old Default and set the new one in a single transaction after ownership validation.
+- Default Address changes lock and revalidate the Customer User and relevant
+address records, then unset the old Default and set the new one in a single
+transaction after ownership validation. The lock acquisition order remains
+open.
 - Creating a new address does not automatically make it Default.
 - A Customer must designate another Saved Address as Default before deleting the current Default Address.
 - The system does not automatically select a replacement Default Address.
@@ -1158,9 +1263,11 @@ complete Product Price record matching the Customer's default currency. There
 is no fallback price or conversion. Product Price records support MYR, SGD, and
 USD; a Product may have no record for a currency or no records at all.
 Account Country changes use `PATCH /api/me/account-country`; the Customer User
-is locked and country/default-currency update is atomic. Active Cart Items are
-cleared only if default currency changes, and the Customer is notified after
-commit. Saved Addresses are not automatically changed.
+and relevant Active Cart records are locked and revalidated as required; the
+country/default-currency update is atomic. Active Cart Items are cleared only
+if default currency changes, and the Customer is notified after commit. The
+lock acquisition order remains open. Saved Addresses are not automatically
+changed.
 
 Discounts, taxes, coupons, and foreign-exchange conversion are outside the current MVP scope.
 
@@ -1168,12 +1275,22 @@ Discounts, taxes, coupons, and foreign-exchange conversion are outside the curre
 
 The API layer must follow the transaction boundaries defined in Section 6:
 
-- Checkout: one database transaction; lock Cart before Cart Items; revalidate critical data and lock relevant records before creating the Order and deducting stock.
+- Checkout: one database transaction; lock and revalidate relevant Cart,
+Product, Product Price, Category, Customer, Address, and Inventory records.
+Create the Order and deduct stock only after validation succeeds. The lock
+acquisition order remains open.
 - Manual Inventory Operations: inventory balance update and transaction record are committed atomically.
-- Payment Failure: in one transaction, lock Order before Payment Attempt and update the attempt and aggregate Order Payment Status atomically.
-- Order Cancellation: lock Order, then lock affected Inventory rows in ascending `inventory_id` order before restoring stock.
-- Payment Success and Expiry: use the consistent Order → Payment Attempt lock order.
-- Payment Expiry: when restoration is required, lock Inventory rows in ascending `inventory_id` order.
+- Payment Failure: in one transaction, lock and revalidate the Order and
+Payment Attempt as required, then update the attempt and aggregate Order
+Payment Status atomically. Lock acquisition order remains open.
+- Order Cancellation: in one transaction, lock and revalidate the Order and
+affected Inventory records; restore stock only after validation succeeds.
+Lock acquisition order remains open.
+- Payment Success and Expiry: lock and revalidate relevant Order and Payment
+Attempt records as required to serialize competing operations. Lock
+acquisition order remains open.
+- Payment Expiry: when restoration is required, lock and revalidate affected
+Inventory records. Their acquisition order remains open.
 - Order Status Transition: lock the Order and validate the permitted transition within one transaction.
 - Eligible deadlocks may use bounded retries of the entire transaction. Business validation failures must not be retried as deadlocks.
 - External side effects, if introduced later, should occur only after commit.
@@ -1188,5 +1305,15 @@ This API overview records the approved business-level contracts. It does not fin
 - Exact SKU format and validation rules.
 - Product image storage and upload implementation.
 - Money uses `DECIMAL(12,2)` and exact decimal arithmetic. Presentation and serialization details remain open.
+- The final lock acquisition order across related records and tables. This
+  requires a later technical design and concurrency review; no replacement
+  sequence is approved here.
+- Automated Payment Success finalization/recovery and Payment Expiry execution
+  remain Planned Work. Execution cadence/frequency, execution mechanism and
+  deployment arrangement, batch size and processing limits, concurrent
+  execution and overlap prevention strategy, and retry scheduling/operational
+  handling remain Open Decisions. Whether Laravel Scheduler, Queue workers, or
+  another mechanism is used is undecided. These choices must not introduce an
+  arbitrary retry cap that can discard a valid persisted payment success.
 
 These items should be decided during implementation or a later technical-design pass without changing the approved business rules above.

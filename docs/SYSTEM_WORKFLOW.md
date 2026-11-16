@@ -3,7 +3,7 @@
 **Status:** Approved conceptual business workflows
 **Scope:** Business steps and ownership; this document does not select Laravel, database, locking, transaction, scheduler, or messaging implementations.
 
-Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module ownership is described in [MODULE_BREAKDOWN.md](./MODULE_BREAKDOWN.md). The approved Task 2.5 transaction, locking, recovery, expiry, and schema decisions are reflected in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); other draft API details remain unapproved.
+Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module ownership is described in [MODULE_BREAKDOWN.md](./MODULE_BREAKDOWN.md). Approved transaction boundaries and schema decisions are reflected in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); detailed lock ordering remains open under the Task 2.7 Human Review Decision Register. These workflows describe intended behavior, not implemented application code.
 
 ## 1. Customer Registration and Login
 
@@ -55,20 +55,40 @@ Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module owne
   7. On successful Checkout, Inventory records the required Sales Deduction as part of the successful Order outcome. Only the Cart Items consumed by that Checkout are removed; the Cart remains Active. Failed Checkout preserves the Cart. A successful replay returns the original Order and does not clear items added to the Cart afterward.
 - **Responsible modules:** Checkout Workflow coordinates; Cart supplies intent; Product & Category owns product/price checks; Shipping Address owns address validation; Inventory owns stock and deductions; Order Management owns Order/Items and snapshots.
 - **State changes:** Order, Order Items, price/currency/shipping/address snapshots, Sales Deduction records, stock balances, and association of the Checkout Idempotency record with the Order. On success, only consumed Cart Items are removed; the Cart stays Active.
-- **Rules and invariants:** Backend revalidates product and category status, current prices, currency consistency, address eligibility, and stock. Backend reads authoritative prices and never trusts a client-submitted amount. An Order uses a single currency. Order price, shipping fee, and selected address are snapshotted. Order creation and its required Sales Deduction must form one all-or-nothing business outcome: no Order without its required deduction and no deduction without successful Order creation. Each Customer-scoped Idempotency Key is bound to an intent fingerprint that excludes `price_versions` and client-submitted amounts; successful Checkout associates that record with the resulting Order.
+- **Rules and invariants:** Backend revalidates product and category status, current prices, currency consistency, address eligibility, and stock. Backend reads authoritative prices and never trusts a client-submitted amount. An Order uses a single currency. Order price, shipping fee, and selected address are snapshotted. Order creation and its required Sales Deduction must form one all-or-nothing business outcome: no Order without its required deduction and no deduction without successful Order creation. Checkout Idempotency follows the confirmed lifecycle in Section 5: canonical request serialization then SHA-256, same-key/same-request replay, different-request rejection, and permanent retention.
 - **Failure/rejection:** Insufficient stock, archived Product/Category, invalid or mismatched address, invalid Default Address, mixed Cart currencies, or unconfirmed changed price blocks Checkout. Invalid requests cannot bypass backend validation.
-- **Unresolved:** Exact Checkout Idempotency fingerprint canonical serialization and behavior for pre-Order failures other than `409 PRICE_CHANGED`; address validation details; money presentation/serialization. The approved successful-Checkout transaction and locking behavior is recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md).
+- **Unresolved:** Exact Checkout Idempotency fingerprint field set and response-storage schema; address validation details; money presentation/serialization; and lock ordering. The approved successful-Checkout transaction boundary is recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md).
+
+### Checkout Idempotency Lifecycle
+
+- For the same Customer, same Key, and same Request, return the original
+processing result. Reusing the Key with a different Request is rejected; a
+different Key is an independent request.
+- Concurrent requests with the same Key wait for the first request to complete
+and then return its result.
+- Canonical serialization followed by SHA-256 is required. Equivalent JSON
+objects with different key ordering produce the same fingerprint. The exact
+canonical field set and response-storage schema are Open Decisions; no response
+or status columns are implied.
+- `409 PRICE_CHANGED` is a completed business rejection and permanently binds
+the old Key to its original request. After reviewing the changed price, the
+Customer submits the changed-price request with a new Key. Business rejections
+are replayed; temporary system faults are not completed results and may be
+retried with the same Key and fingerprint.
+- Idempotency records are retained permanently. A completed successful replay
+returns the original Order without repeating stock or Cart effects, including
+without clearing later Cart Items.
 
 ## 5. Price Change Confirmation
 
 - **Actors:** Customer; Checkout Workflow; Product & Category.
 - **Preconditions:** Customer has initiated Checkout with observed Product Price versions.
-- **Main steps:** Backend compares submitted `price_versions` with current database versions. When a Selling Price version changed, Checkout returns `409 PRICE_CHANGED` with the latest price and version for Customer review. After reviewing, Customer may resubmit the same Checkout intent and Idempotency Key with newly observed version(s).
+- **Main steps:** Backend compares submitted `price_versions` with current database versions. When a Selling Price version changed, Checkout returns `409 PRICE_CHANGED` with the latest price and version for Customer review. After reviewing, Customer submits the changed-price request with a new Idempotency Key.
 - **Responsible modules:** Product & Category owns current prices and versions; Checkout Workflow coordinates the response and retry; Order Management snapshots the accepted price on successful Order creation.
-- **State changes:** The Customer-scoped key-to-fingerprint binding remains available after `409 PRICE_CHANGED`; no Order, stock deduction, or Cart clearing effect occurs. On eventual success, the record is associated with the Order and Order Item price snapshots are created.
-- **Rules and invariants:** A `409 PRICE_CHANGED` does not consume the Idempotency Key or complete Checkout. The Customer resubmits the same intent and key with newly observed versions after review. No separate confirmation token or client-submitted authoritative price amount is introduced. Backend always reads the authoritative database price.
+- **State changes:** The old Key is permanently bound to the original request and completed `409 PRICE_CHANGED` result; no Order, stock deduction, or Cart clearing effect occurs. A subsequent request after price review uses a new Key. On success, the new record is associated with the Order and Order Item price snapshots are created.
+- **Rules and invariants:** `409 PRICE_CHANGED` is replayed for the original Key; it does not permit that Key to be reused for the changed-price request. No separate confirmation token or client-submitted authoritative price amount is introduced. Backend always reads the authoritative database price.
 - **Failure/rejection:** A stale version requires another review; the Customer may stop Checkout. Other stale business state is rejected rather than silently accepted.
-- **Unresolved:** Exact fingerprint canonical serialization and behavior for pre-Order failures other than `409 PRICE_CHANGED`. Same-intent retries and permanent MVP record retention are approved. A changed Cart, quantity, selected address, or other Order-affecting input requires a new key.
+- **Unresolved:** Exact fingerprint field set and response-storage schema. Canonical serialization followed by SHA-256, handling of concurrent same-key requests, permanent retention, and replay of completed business rejections are approved. A changed Cart, quantity, selected address, price observation after `PRICE_CHANGED`, or other changed request uses a new Key.
 
 ## 6. Payment Simulation and Retry
 
@@ -112,7 +132,7 @@ Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module owne
 - **Rules and invariants:** Customers, Admin, Manager, and Staff must provide a
 cancellation reason for user-initiated cancellation. Automatic expiry records a system-generated cancellation reason. A Cancelled Order cannot be cancelled again. Each Sales Deduction can have at most one corresponding Restoration; every Restoration references its specific Sales Deduction; an Order may have multiple pairs. Processing is idempotent. No partial cancellation/restoration outcome is permitted. System-generated Sales Deductions and Restorations are not manually reversed.
 - **Failure/rejection:** Wrong owner, disallowed actor, ineligible/Completed/already-Cancelled state, missing required reason, or failed restoration validation rejects the operation. A repeated request must not duplicate stock restoration.
-- Cancellation uses the approved transaction and locking behavior in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); it must not be described as a refund.
+- Cancellation uses the approved all-or-nothing transaction boundary in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); lock ordering remains open. Cancellation must not be described as a refund.
 
 ## 10. Manual Inventory Operations
 
@@ -145,16 +165,18 @@ stateDiagram-v2
 ### Approved mechanisms
 
 Successful Checkout, cancellation/restoration, Payment Success, Payment Failure,
-and Payment Expiry use the approved transaction and lock-order behavior
-documented in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). Payment Finalization
-Recovery and Payment Expiry use their approved separate every-minute commands.
+and Payment Expiry use the approved transaction boundaries documented in
+[SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). Exact lock ordering remains open.
+Payment Finalization Recovery and Payment Expiry automation are planned work;
+command mechanism and cadence remain open.
 
 ### Medium priority
 
-1. Checkout Idempotency fingerprint canonical serialization and behavior for pre-Order failures other than `409 PRICE_CHANGED`.
+1. Checkout Idempotency fingerprint field set and response-storage schema.
 2. Effects of role changes on existing authenticated sessions.
 3. Staff/Viewer SKU visibility.
 4. Shared-database module ownership enforcement.
+5. Lock ordering and related concurrency details for inventory-sensitive workflows.
 
 ### Other open or deferred questions
 

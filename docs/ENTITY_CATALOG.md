@@ -4,8 +4,6 @@
 **Phase:** Database Architecture & ERD  
 **Scope:** Conceptual entity identification and approved logical constraints
 
-**Next step:** Step 2 — ERD Design
-
 ## 1. Purpose
 
 This document records the conceptual entities identified for StockFlow, their responsibilities, and approved logical business constraints. A confirmed entity or business rule does not by itself approve a physical database implementation strategy; such strategies are identified separately below. This document does not define the complete physical database schema, Laravel models, migrations, or final SQL expressions.
@@ -14,7 +12,7 @@ The catalogue is based on the confirmed business requirements and the approved c
 
 An item listed here is not automatically a separate database table. In particular, configuration values may be represented by a dedicated entity, a code/value field, or application configuration depending on the decision recorded below.
 
-The approved conceptual model contains 16 main entities and the `USER_ROLE` junction table. MySQL 8.4 LTS is the target database; no MariaDB-specific behavior is assumed, and this document does not claim that physical DDL or generated-column expressions have been implemented.
+The approved conceptual model contains 16 main entities and the `USER_ROLE` junction table. MySQL 8.4 LTS is the target database; no MariaDB-specific behavior is assumed. The implementation is partial: the read-only Task 2.7 review found all 23 migrations applied in the inspected MySQL 8.4.13 environment, including generated columns and constraints. This does not mean all catalogued rules are enforced.
 
 ## 2. Status Definitions
 
@@ -25,32 +23,61 @@ The approved conceptual model contains 16 main entities and the `USER_ROLE` junc
 | **Open** | A decision has deliberately been left unresolved. Do not assume an implementation. |
 | **Deferred** | Not included as an independent entity in the MVP design; may be reconsidered if requirements expand. |
 
+The Task 2.7 review also uses these project-status classifications:
+**Accepted Design / No Action**, **Planned Work**, **Open Decision**, and
+**Implementation Gap**. They classify review findings and do not change the
+confirmed conceptual entities or rules.
+
+### Implementation Status Snapshot
+
+- The Laravel database contains a partial implementation of the catalogue;
+  all 23 migrations were applied in the inspected environment.
+- Authentication, RBAC, application workflows, and application-level
+  validations are planned work and are not represented as implemented here.
+- `PRODUCT.image_reference` is a confirmed optional Product attribute but is
+  absent from the current migration and live schema. This is an
+  **Implementation Gap**; a future implementation task must add it using a new
+  migration, not rewrite an executed migration.
+- See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md) for the full review findings and
+  Human Review decisions.
+
 ## 3. Entity Catalogue
+
+For the implemented physical schema, entity primary keys use `id`, foreign
+keys use `{entity}_id`, and `CURRENCY.currency_code` is its natural primary
+key. `USER_ROLE` uses `(user_id, role_id)` as a composite primary key because
+both columns are foreign keys. These conventions do not rename conceptual
+entities or their relationships.
 
 ### 3.1 Identity & Access
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **User** | Confirmed | Represents both external Customers and internal system users. Owns account identity and customer-owned records. | Customer `account_country` is nullable `CHAR(2)` ISO alpha-2. Default Currency is derived using backend-controlled Country-to-Currency configuration; do not store `default_currency`. |
-| **Role** | Confirmed | Represents the supported authorization roles: Customer, Admin, Manager, Staff, and Viewer. | Role assignment is controlled by backend authorization rules. Role reference data is seeded idempotently. |
-| **User Role** | Confirmed | Associates Users with Roles and supports the approved many-to-many User–Role relationship. | This is a junction entity, not a standalone business module. Confirmed role-combination restrictions remain enforced by application rules. |
+| **User** | Confirmed | Represents both external Customers and internal system users. Owns account identity and customer-owned records. | Physical primary key is `id`; `account_country` is nullable `CHAR(2)` ISO alpha-2. Default Currency is derived using backend-controlled Country-to-Currency configuration; do not store `default_currency`. |
+| **Role** | Confirmed | Represents the supported authorization roles: Customer, Admin, Manager, Staff, and Viewer. | Physical primary key is `id`. Role reference data is seeded idempotently. Role assignment and combination validation are planned application work. |
+| **User Role** | Confirmed | Associates Users with Roles and supports the approved many-to-many User–Role relationship. | This is a junction entity, not a standalone business module. `user_id` and `role_id` are foreign keys and together form its composite primary key. Registration and role-combination validation are application rules, not database constraints. |
 
-**Permission is not included as an independent entity.** The current requirements and module design establish role-based authorization but do not require a separate Permission table or Role Permission junction table. Authorization details remain a backend responsibility; this catalogue does not rule out revisiting a permission data model if requirements change.
+**Permission is not included as an independent entity.** The confirmed
+requirements call for role-based authorization but do not require a separate
+Permission table or Role Permission junction table. Backend authorization is
+planned work and is not an implemented control in the reviewed application.
+This catalogue does not rule out revisiting a permission data model if
+requirements change.
 
 ### 3.2 Product & Category
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **Product** | Confirmed | Represents a product in the catalogue, including its identity, SKU, description, image reference, category association, and active/archive lifecycle. | SKU is required `VARCHAR(64)`, manually supplied by Admin or Manager at creation, globally unique with case-insensitive comparison, and immutable after creation. Archived Products retain their SKU, which cannot be reassigned. SKU format and validation remain open. Product owns catalogue information, not stock quantities. Optional `image_reference` is a Storage Key/relative path; `VARCHAR(512)` is proposed, not approved. |
+| **Product** | Confirmed | Represents a product in the catalogue, including its identity, SKU, description, optional image reference, category association, and active/archive lifecycle. | Physical primary key is `id`; `category_id` is an FK. SKU is required `VARCHAR(64)`, manually supplied at creation, globally unique case-insensitively, and immutable. SKU format remains open. Product owns catalogue information, not stock. Optional `image_reference` is a confirmed requirement but absent from the current migration and live schema (Implementation Gap); a future schema correction must use a new migration. Its length and storage details remain open. |
 | **Category** | Confirmed | Groups Products and has its own active/archive lifecycle. | Active Category names are unique case-insensitively and accent-sensitively after trimming leading/trailing whitespace; archived names may be reused. Reactivation must reject a conflict. The generated-column plus UNIQUE-index strategy is approved. |
-| **Product Price** | Confirmed | Stores the current Selling Price and Cost Price for one Product in one supported currency. | Uses `currency_code CHAR(3)` as a foreign key to Currency. Each Product/Currency combination with a price has exactly one current record, enforced by `UNIQUE(product_id, currency_code)`; the record is updated in place, with no separate Price History entity or table in the MVP. `selling_price` and `cost_price` use nonnegative `DECIMAL(12,2)` values; zero is allowed. `price_version` starts at 1 and increments by exactly one only when Selling Price actually changes, including when restored to a previously used value; Cost Price and other field changes do not increment it. |
+| **Product Price** | Confirmed | Stores the current Selling Price and Cost Price for one Product in one supported currency. | Physical primary key is `id`; uses `product_id` and `currency_code CHAR(3)` FKs. Each Product/Currency combination with a price has exactly one current record, enforced by `UNIQUE(product_id, currency_code)`; no Price History table is required. `selling_price` and `cost_price` use nonnegative `DECIMAL(12,2)` values; zero is allowed. `price_version` starts at 1 and increments by exactly one only when Selling Price actually changes. |
 
 ### 3.3 Inventory
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **Inventory** | Confirmed | Represents the current stock balance for a Product. | Each Product has exactly one Inventory record, created with stock zero. `current_stock` uses `INT UNSIGNED`; stock changes must be represented through Inventory Transactions. |
-| **Inventory Transaction** | Confirmed | Records an immutable stock movement and its audit context. | Covers Stock In, Stock Out, Stock Adjustment, Sales Deduction, and Cancellation Restoration. Quantity uses `INT UNSIGNED`, is stored positive, and `movement_direction` records `IN` or `OUT`; zero adjustment is rejected. A non-NULL `idempotency_key VARCHAR(128)` is globally unique; `reason VARCHAR(500)` is nullable; `created_at DATETIME(6)` is UTC, with no `updated_at`. Reference numbers use `INV-YYYYMMDD-NNNNNN`, are system-generated, globally unique, immutable, and concurrency-safe; generation must not use `COUNT(*) + 1`. |
+| **Inventory** | Confirmed | Represents the current stock balance for a Product. | Physical primary key is `id`; each Product has exactly one Inventory record, intended to be created with stock zero. `current_stock` uses `INT UNSIGNED`; stock changes must be represented through Inventory Transactions. Auto-creation and nonnegative-stock enforcement are planned application work. |
+| **Inventory Transaction** | Confirmed | Records an immutable stock movement and its audit context. | Physical primary key is `id`. Covers Stock In, Stock Out, Stock Adjustment, Sales Deduction, and Cancellation Restoration. Quantity uses `INT UNSIGNED`, is stored positive, and `movement_direction` records `IN` or `OUT`; zero adjustment is rejected. A non-NULL `idempotency_key VARCHAR(128)` is globally unique; `reason VARCHAR(500)` is nullable; `created_at DATETIME(6)` is UTC, with no `updated_at`. Reference numbers use `INV-YYYYMMDD-NNNNNN`; generation is planned work and its concurrency mechanism and daily cap remain open. |
 
 ### 3.4 Cart
 
@@ -63,16 +90,16 @@ The approved conceptual model contains 16 main entities and the `USER_ROLE` junc
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **Order** | Confirmed | Represents a submitted customer purchase and owns its lifecycle and order-level financial snapshots. | `order_currency` references `CURRENCY.currency_code`. `subtotal`, `shipping_fee_snapshot`, and `total` use `DECIMAL(12,2)`. Subtotal is the sum of item unit price × quantity; total is subtotal + shipping-fee snapshot. Order Management owns Order Status and aggregate Payment Status; Payment Attempt Status is separate. A cancellation reason is required when cancelled. |
-| **Order Item** | Confirmed | Represents a purchased product line within an Order. | Preserves product name, required `sku_snapshot VARCHAR(64)`, quantity, unit price, and currency snapshots. Quantity uses `INT UNSIGNED`; `unit_price_snapshot` uses `DECIMAL(12,2)`. The currency snapshot must equal its parent Order currency and has no separate Currency foreign key. |
-| **Order Address Snapshot** | Confirmed | Preserves the delivery address selected when an Order is created. | Separate from the reusable Saved Address. Later Saved Address edits or deletion must not change this historical snapshot. |
-| **Checkout Idempotency** | Confirmed | Stores a Customer-scoped binding between an Idempotency Key and the original Checkout Intent Fingerprint. | `idempotency_key VARCHAR(128) NOT NULL`; SHA-256 fingerprint is `BINARY(32)`; `UNIQUE(customer_id, idempotency_key)`. Records are permanently retained for MVP. The fingerprint excludes observed `price_versions` and client-submitted amounts. `order_id` remains null until successful Checkout associates the record with its resulting Order; a `409 PRICE_CHANGED` preserves the binding for retry. Exact canonical serialization remains deferred. |
+| **Order** | Confirmed | Represents a submitted customer purchase and owns its lifecycle and order-level financial snapshots. | Physical primary key is `id`; `customer_id` and `cancelled_by` are FKs. `order_currency` references `CURRENCY.currency_code`. `subtotal`, `shipping_fee_snapshot`, and `total` use `DECIMAL(12,2)`. Total is subtotal + shipping-fee snapshot; the enforcement layer for subtotal calculation and minimum item count remains open. |
+| **Order Item** | Confirmed | Represents a purchased product line within an Order. | Physical primary key is `id`; `order_id` and `product_id` are FKs. Preserves product name, required `sku_snapshot VARCHAR(64)`, quantity, unit price, and currency snapshots. Quantity uses `INT UNSIGNED`; `unit_price_snapshot` uses `DECIMAL(12,2)`. The currency snapshot must equal its parent Order currency and has no separate Currency foreign key; the enforcement layer remains open. |
+| **Order Address Snapshot** | Confirmed | Preserves the delivery address selected when an Order is created. | Physical primary key is `id`; `order_id` is a unique FK. Separate from the reusable Saved Address. Later Saved Address edits or deletion must not change this historical snapshot. |
+| **Checkout Idempotency** | Confirmed | Stores a Customer-scoped binding between an Idempotency Key and the original Checkout Request. | Physical primary key is `id`; `customer_id` and nullable `order_id` are FKs; `UNIQUE(customer_id, idempotency_key)`. Keys and SHA-256 fingerprints are permanently retained. Same Customer/Key/Request replays; a different request with the same key is rejected; a changed-price request uses a new key after `409 PRICE_CHANGED`. Canonical serialization followed by SHA-256 is confirmed. Exact field set and response-storage schema remain open. |
 
 ### 3.6 Payment
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **Payment Attempt** | Confirmed | Records an individual simulated payment attempt for an Order. | `method VARCHAR(32) NOT NULL`; `idempotency_key VARCHAR(128) NOT NULL`, compared case-sensitively. Payment Simulation owns attempts and their statuses. Customers may view attempts for their own Orders; Admin, Manager, and Staff may view attempts across Orders; Viewer cannot view attempts. Each Order may have at most one Pending attempt; the nullable generated `pending_order_id` and UNIQUE-index strategy is explicitly approved in M-09. Attempt outcomes and corresponding aggregate Order Payment Status updates occur in the same MySQL transaction, as approved; only detailed application-level coordination mechanics remain open. Attempt creation locks Order before checking for an existing Pending attempt and rejects ineligible Orders. `payment_deadline` is 24 hours after successful Order creation; a payment qualifies only when `success_confirmed_at < payment_deadline`, so equality does not qualify. |
+| **Payment Attempt** | Confirmed | Records an individual simulated payment attempt for an Order. | Physical primary key is `id`; `order_id` is an FK. `method VARCHAR(32) NOT NULL`; `idempotency_key VARCHAR(128) NOT NULL`, compared case-sensitively. Each Order may have at most one Pending attempt; the nullable generated `pending_order_id` and UNIQUE-index strategy is approved. Payment handling is planned work; lock ordering and additional DB checks remain open. |
 
 ### 3.7 Shipping Address
 
@@ -113,7 +140,7 @@ The application workflow layer coordinates cross-module operations such as Check
 4. **Order records preserve history.** Order Item, order currency, shipping fee, and delivery address information must remain historically stable after the source Product, price, account country, or Saved Address changes. All monetary values use `DECIMAL(12,2)` and exact decimal arithmetic; no `FLOAT` or `DOUBLE`.
 5. **Payment Attempt is not Order.** Multiple attempts may exist for one Order; attempt history must not be collapsed into a single mutable payment-attempt record. Payment Simulation owns individual attempts and statuses, while Order Management owns aggregate Order Payment Status.
 6. **Saved Address and Order Address Snapshot are different entities.** One is reusable customer data; the other is immutable historical order data.
-7. **Authorization is not represented by an assumed Permission table.** The backend enforces role-based access using the confirmed role rules and module boundaries.
+7. **Authorization is not represented by an assumed Permission table.** Backend enforcement of the confirmed role rules and module boundaries is planned application work, not an existing control.
 8. **Reference data does not automatically imply a management interface.** Currency may be populated through controlled seed/reference data. A dedicated administration screen is not part of this entity decision.
 9. **Quantities are whole numbers.** Inventory, Cart Item, Order Item, and Inventory Transaction quantities use `INT UNSIGNED`; fractional quantities are unsupported. Stock must not become negative. Stock Adjustment input may be positive or negative, while the stored transaction quantity is positive and direction is `IN` or `OUT`; zero adjustment is rejected.
 10. **Approved uniqueness strategies are distinguished from logical rules.** Active Category names use a generated nullable value and UNIQUE index with case-insensitive, accent-sensitive comparison after trimming; Active Cart per User and Default Saved Address per User use their respective generated nullable values and UNIQUE indexes; Pending Payment Attempt uniqueness uses the approved generated `pending_order_id` and UNIQUE index (M-09).
@@ -122,7 +149,7 @@ The application workflow layer coordinates cross-module operations such as Check
 
 | Candidate | Status | Reason |
 |---|---|---|
-| Permission | Deferred / not currently required | No explicit requirement for a Permission entity or Role Permission mapping. Current role-based authorization is enforced by backend rules. |
+| Permission | Deferred / not currently required | No explicit requirement for a Permission entity or Role Permission mapping. Role-based authorization is enforced at the application layer when implemented. |
 | Role Permission | Deferred / not currently required | Depends on a separately approved permission data model, which is not currently required. |
 | Shipping Fee Configuration | Deferred | MVP uses a fixed fee supplied by backend configuration; the actual fee is snapshotted on Order. |
 | Exchange Rate | Deferred | Automatic currency conversion is not supported in the MVP. |
@@ -141,7 +168,7 @@ The following decisions were reviewed and accepted for this step:
 - **Shipping Fee Configuration** is deferred as an independent entity for the MVP. Backend configuration supplies the fixed fee, while Order preserves the charged amount and currency.
 - The fixed shipping fees are Malaysia: MYR 0.00; Singapore: SGD 5.00; United States: USD 10.00. The fee is charged once per Order and is snapshotted at Order creation.
 - No standalone Permission or Role Permission entity is added at this stage.
-- Product and Inventory have a mandatory one-to-one relationship. Approved physical decisions include `BIGINT UNSIGNED AUTO_INCREMENT` identifiers, country/currency key representations, selected generated-column uniqueness strategies, the Order Item SKU snapshot, idempotency storage, and payment attempt fields. These decisions are documented here and in the ERD; no physical SQL or migrations are claimed as implemented.
+- Product and Inventory have a mandatory one-to-one relationship. Approved physical decisions include `BIGINT UNSIGNED AUTO_INCREMENT` identifiers, country/currency key representations, selected generated-column uniqueness strategies, the Order Item SKU snapshot, idempotency storage, and payment attempt fields. These decisions are documented here and in the ERD. A partial set of migrations is implemented; see the status snapshot above.
 
 ## 8. Open Items Carried Forward
 
@@ -150,7 +177,7 @@ These matters remain for later design work:
 - Remaining unapproved field lengths and validation details; identifiers use the approved `BIGINT UNSIGNED AUTO_INCREMENT` convention and approved key lengths are documented in the relevant entity notes.
 - Cart quantity upper bounds and inventory-cost historical representation.
 - SKU format/validation rules and Product Image storage, format, size, and validation rules.
-- Checkout Idempotency canonical serialization, detailed concurrency behavior, and handling of pre-order failures other than `409 PRICE_CHANGED`; retention is permanent for the MVP.
+- Checkout Idempotency exact canonical field set and response-storage schema; lock ordering and related concurrency details; retention is permanent for the MVP.
 
 ## 9. Source Documents
 
