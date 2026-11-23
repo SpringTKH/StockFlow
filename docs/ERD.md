@@ -20,9 +20,9 @@ The reviewed MySQL schema is partially implemented; the diagram is not evidence
 that every shown field or constraint exists. Physical entity primary keys use
 `id`, foreign keys use `{entity}_id`, `CURRENCY.currency_code` is its natural
 primary key, and `USER_ROLE` uses `(user_id, role_id)`. The optional
-`PRODUCT.image_reference` attribute is confirmed but absent from the current
-migration and live schema; it is an Implementation Gap to be addressed with a
-new migration in a future implementation task.
+`PRODUCT.image_reference` attribute is implemented by an additive migration.
+Product-to-Inventory cardinality below follows the later approved Day 6
+availability contract; the former mandatory-row description is historical.
 
 **Status labels:**
 
@@ -196,7 +196,7 @@ erDiagram
     CATEGORY ||--o{ PRODUCT : contains
     PRODUCT ||--o{ PRODUCT_PRICE : has
     CURRENCY ||--o{ PRODUCT_PRICE : denominates
-    PRODUCT ||--|| INVENTORY : has
+    PRODUCT ||--o| INVENTORY : has
     INVENTORY ||--o{ INVENTORY_TRANSACTION : records
     USER o|--o{ INVENTORY_TRANSACTION : performs
     ORDER o|--o{ INVENTORY_TRANSACTION : relates_to
@@ -221,7 +221,7 @@ erDiagram
 
 1. `USER`–`ROLE` is many-to-many through `USER_ROLE`; the junction uses `(user_id, role_id)` as a composite primary key.
 2. `USER` has two distinct relationships to `ORDER`: required Customer ownership through `customer_id`, and optional cancellation attribution through `cancelled_by`. Automatic expiry has no cancelling User.
-3. `PRODUCT`–`INVENTORY` is a mandatory one-to-one relationship. Every Product has exactly one Inventory record, created with stock zero.
+3. `PRODUCT`–`INVENTORY` is zero-or-one from Product to Inventory. Creation and availability reads do not create a row; missing Inventory yields `OUT_OF_STOCK`.
 4. The two `INVENTORY_TRANSACTION` self-relationships are different. `reversal_of_transaction_id` points from a Manual Reversal to its original eligible manual transaction. `restores_transaction_id` points from a Cancellation Restoration to its specific Sales Deduction. Each original may have at most one corresponding record of its respective kind; these relationships must not be conflated.
 5. The `ORDER`–`ORDER_ADDRESS_SNAPSHOT` line allows zero or one snapshot during the Order lifecycle. Every successfully submitted Order must have exactly one snapshot. The unique `order_id` prevents multiple snapshots, while the successful-Checkout transaction and workflow ensure the required snapshot exists.
 6. `CURRENCY` is shared reference data keyed by `currency_code`. `PRODUCT_PRICE.currency_code` and `ORDER.order_currency` reference it. `ORDER_ITEM.currency_code` is a historical snapshot, has no Currency foreign key, and must match its parent Order currency.
@@ -229,7 +229,7 @@ erDiagram
 8. `PAYMENT_ATTEMPT.pending_order_id` and its generated-column plus UNIQUE-index strategy are approved under M-09, alongside the approved Active Cart, Active Category, and Default Saved Address strategies.
 9. `ORDER_ITEM.sku_snapshot` is a required `VARCHAR(64)` snapshot. Product SKU itself is required `VARCHAR(64)`, manually supplied at creation, globally unique with case-insensitive comparison, immutable, and retained after archival.
 10. `ORDER.payment_status` is the aggregate status owned by Order Management. Payment Simulation owns individual Payment Attempts and their statuses; their outcome and aggregate-status updates occur in the same MySQL transaction.
-11. The diagram does not show `Country` as an entity. `USER.account_country`, `SAVED_ADDRESS.country`, and `ORDER_ADDRESS_SNAPSHOT.country` store ISO alpha-2 values as `CHAR(2)`; the approved Country-to-Currency mapping is backend-controlled configuration. API input representation (country names or alpha-2 codes) remains undecided.
+11. The diagram does not show `Country` as an entity. `USER.account_country`, `SAVED_ADDRESS.country`, and `ORDER_ADDRESS_SNAPSHOT.country` store ISO alpha-2 values as `CHAR(2)`; the approved Country-to-Currency mapping is backend-controlled configuration. Registration accepts `MY`, `SG` and `US`; future address API input remains undecided.
 12. Diagram attributes are logical references, not a complete physical schema. Comments identify approved target constraints; the reviewed implementation is partial, so the diagram does not imply that every field or constraint is migrated. All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT` in the approved design.
 
 ## 3. Relationship Catalogue and Cardinality
@@ -241,7 +241,7 @@ Cardinality is stated from the first entity's perspective. The Order–Snapshot 
 | 1 | User — Role via User Role | M:N | A User and a Role may each have zero or many junction records; each junction record identifies one User and one Role. | Confirmed |
 | 2 | Category — Product | 1:M | A Category may contain zero or many Products; every Product belongs to exactly one Category. | Confirmed |
 | 3 | Product — Product Price | 1:M | A Product may have zero or many currency-specific current price records; each record belongs to one Product. | Confirmed |
-| 4 | Product — Inventory | 1:1 | Every Product has exactly one Inventory record and every Inventory record belongs to exactly one Product. | Confirmed |
+| 4 | Product — Inventory | 1:0..1 | A Product may have no Inventory row; each Inventory record belongs to exactly one Product. | Day 6 contract |
 | 5 | Inventory — Inventory Transaction | 1:M | An Inventory may have zero or many transactions; each transaction belongs to exactly one Inventory. | Confirmed |
 | 6 | User — Inventory Transaction (`user_id`) | 1:M; optional on transaction | A User may perform zero or many transactions; system-generated transactions have no performer. | Confirmed |
 | 7 | Order — Inventory Transaction (`order_id`) | 1:M; optional on transaction | An Order may relate to zero or many transactions; manual stock operations have no Order. | Confirmed |
@@ -280,7 +280,7 @@ Cardinality is stated from the first entity's perspective. The Order–Snapshot 
 | `PRODUCT.category_id` | `CATEGORY.id` | Product's required Category |
 | `PRODUCT_PRICE.product_id` | `PRODUCT.id` | Price belongs to Product |
 | `PRODUCT_PRICE.currency_code` | `CURRENCY.currency_code` | Price denomination |
-| `INVENTORY.product_id` | `PRODUCT.id` | Required one-to-one Product stock record; unique |
+| `INVENTORY.product_id` | `PRODUCT.id` | Required on each Inventory row and unique; a Product may have no row |
 | `INVENTORY_TRANSACTION.inventory_id` | `INVENTORY.id` | Stock movement target |
 | `ORDER.customer_id` | `USER.id` | Order owner |
 | `ORDER.order_currency` | `CURRENCY.currency_code` | Order denomination |
@@ -317,7 +317,7 @@ Cardinality is stated from the first entity's perspective. The Order–Snapshot 
 | `USER_ROLE` | `PRIMARY KEY(user_id, role_id)` | Prevent duplicate assignment of the same Role to a User. |
 | `PRODUCT` | `UNIQUE(sku)` | SKU is globally unique; it is supplied at creation, immutable, and not reusable after archival. |
 | `PRODUCT_PRICE` | `UNIQUE(product_id, currency_code)` | One current Product Price record per Product/Currency combination. |
-| `INVENTORY` | `UNIQUE(product_id)` | Enforces at most one Inventory row; the confirmed lifecycle rule requires exactly one per Product. |
+| `INVENTORY` | `UNIQUE(product_id)` | Enforces at most one Inventory row; no automatic creation is implemented. |
 | `INVENTORY_TRANSACTION` | `UNIQUE(reference_number)` | Reference numbers are globally unique. |
 | `INVENTORY_TRANSACTION` | `UNIQUE(reversal_of_transaction_id)` when non-null | At most one Manual Reversal per eligible original transaction. |
 | `INVENTORY_TRANSACTION` | `UNIQUE(restores_transaction_id)` when non-null | At most one Cancellation Restoration per Sales Deduction. |
@@ -352,7 +352,7 @@ The nullable generated values allow multiple rows when the condition is false.
 Foreign keys and unique constraints alone do not enforce every confirmed business and workflow rule:
 
 - Product creation requires an Admin- or Manager-supplied SKU. The backend does not generate it. SKU is globally unique and immutable; archived Products retain it and it cannot be reassigned. SKU format and validation rules remain open.
-- Product and Inventory are separate entities with a mandatory one-to-one relationship. Each Product's Inventory starts at zero; stock changes are recorded through Inventory Transactions.
+- Product and Inventory are separate entities. A Product may have no Inventory row; missing stock is `OUT_OF_STOCK` for Customer availability. Stock-management and transaction workflows remain future work.
 - Active Category name equality is case-insensitive and accent-sensitive after trimming leading and trailing whitespace. An archived name may be reused; reactivation must reject a conflict. The approved generated-column plus UNIQUE-index strategy is specified above.
 - Each Product/Currency pair has at most one current Product Price record. Existing records are updated in place; no Price History entity or table is introduced for the MVP. Selling Price and Cost Price are nonnegative `DECIMAL(12,2)` values; zero is allowed. `price_version` starts at 1 and increments exactly once for each actual Selling Price change, including reverting to a previous value. Cost Price and other field changes do not increment it; changes to one Currency record do not affect another.
 - Cart Items express purchase intent, not price snapshots or stock reservations. Checkout revalidates current Product status, Selling Price and `price_version`, currency, address, and stock. On `409 PRICE_CHANGED`, the Customer reviews the latest price/version and submits the changed-price request with a new Idempotency Key; the server reads authoritative amounts from the database.
@@ -366,7 +366,7 @@ Foreign keys and unique constraints alone do not enforce every confirmed busines
 - Inventory Transaction quantities are positive `INT UNSIGNED` values with `IN` or `OUT` direction. Type/direction combinations are validated; stock must not become negative. A non-NULL `idempotency_key VARCHAR(128)` is globally unique; `reason VARCHAR(500)` is nullable; `created_at DATETIME(6)` is UTC with no `updated_at`. Inventory Reference Numbers are unique, system-generated, immutable, and concurrency-safe; generation must not use `COUNT(*) + 1`.
 - Payment Attempt Status is separate from Order Status and aggregate Order Payment Status. At most one attempt per Order may be Pending; its `pending_order_id` strategy is approved under M-09. Payment Attempt finalization and the corresponding aggregate Order Payment Status update occur in the same MySQL transaction. Payment Success Phase 1 / Phase 2 and the strict `success_confirmed_at < payment_deadline` rule remain unchanged.
 - Saved Addresses belong only to their owning Customer. Their country and Order Address Snapshot country use `CHAR(2)` ISO alpha-2. At most one is Default, enforced by the approved generated-column plus UNIQUE-index strategy; deleting the current Default requires designating another valid Default first. Checkout requires a valid designated Default even if another eligible address is selected.
-- Customer/employee role combinations and all data-access restrictions are backend authorization rules, not implied by the ERD. Enforcement is planned work and is not implemented in the reviewed application.
+- Customer/employee role combinations and data-access restrictions are backend authorization rules, not implied by the ERD. Enforcement exists for implemented APIs; future-module controls remain unimplemented.
 
 ## 7. Open Decisions
 
@@ -375,7 +375,7 @@ rules or approved physical strategies:
 
 1. Remaining field lengths and exact DDL details not specified by the approved schema reviews.
 2. Exact Checkout Idempotency fingerprint field set and response-storage schema.
-3. Cart quantity upper bounds, inventory-cost historical representation, and Product Image storage/file validation; `image_reference` length remains open.
+3. Cart quantity upper bounds, inventory-cost historical representation, and Product Image storage/file validation remain open. The implemented `image_reference` limit is 512 characters.
 4. SKU format and validation rules.
 5. Country API input representation (country names versus alpha-2 codes).
 6. Allowed Payment Attempt Method Code values; do not infer or add values from the physical `method VARCHAR(32)` field.

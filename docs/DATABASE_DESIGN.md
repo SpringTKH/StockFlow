@@ -16,17 +16,19 @@ executable SQL and does not prescribe Laravel migrations, Eloquent models, or
 application code.
 
 The design contains 16 main entities and the `USER_ROLE` junction table. The
-reviewed implementation uses MySQL 8.4.13 and has all 23 migrations applied.
-It is partial: authentication, RBAC, workflows, and application-level
-integrity checks remain planned work. See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md)
-for verified facts, Human Review classifications, and open decisions.
+Task 2.7 review recorded a partial MySQL 8.4.13 implementation with 23
+migrations applied: core Sanctum authentication existed, while RBAC and
+other workflows remained planned. This is a historical snapshot; later work
+implemented additional migrations and APIs. See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md)
+for the original review and [WEEK_3_Day_5_Review.md](./WEEK_3_Day_5_Review.md)
+for the Product API verification.
 
-### Current implementation gaps
+The Product Image Reference migration is implemented as nullable
+`VARCHAR(512)` containing a Storage Key relative to the image storage root.
+Image upload, processing, and storage lifecycle management remain future work.
 
-- `products.image_reference` is a confirmed optional Product attribute but is
-  missing from the current migration and live schema. This is an
-  **Implementation Gap**; a future implementation task must add it in a new
-  migration, never by editing an executed migration.
+### Task 2.7 implementation gaps (historical snapshot)
+
 - The User model and factory still refer to `email_verified_at`, while
   migration `2026_11_15_000019` removes that column. This is an
   **Implementation Gap**; remove the stale model/factory references in future
@@ -67,15 +69,70 @@ Represents all authorization roles: Customer, Admin, Manager, Staff, and Viewer.
 
 Role seed data contains the five supported roles and must be safe to run repeatedly without creating duplicates.
 
+Only the canonical system-defined role names Admin, Manager, Staff, Viewer,
+and Customer may be assigned. The existence of a row in `ROLE` alone does not
+make it a valid role. This canonical-name and role-set validation is an
+application rule; no database check constraint restricts `role_name` to those
+five values.
+
 The database relationship supports the approved many-to-many structure through `USER_ROLE`, subject to these confirmed assignment rules:
 
-- Admin and Manager may be assigned together.
-- Staff and Viewer may not be assigned together.
-- Customer cannot be combined with any internal role.
-- Other role combinations remain unspecified and must not be inferred.
-- A User may temporarily have no Role, but cannot perform protected operations.
+- Single-role assignments are valid. Admin and Manager may be assigned
+together. Staff and Viewer may not be assigned together. Customer cannot be
+combined with any internal role.
+- Other multi-role combinations are unspecified and must be rejected until
+explicitly approved. A set containing a prohibited combination remains
+prohibited even if it also contains Admin and Manager.
+- A User may temporarily have no Role, but cannot perform protected
+operations. An empty replacement role set is permitted subject to last-Admin
+protection.
+- Only an actor with valid Admin authorization may assign or replace roles
+for another User. An Admin may replace their own non-Admin roles only if the
+complete resulting set retains Admin; they cannot remove their own Admin
+role. Legacy Role Correction must target another User.
+- Role assignment is complete role-set replacement: the submitted set is the
+target User's complete final set, and omitted roles are removed.
+- Role changes must not leave zero effective Admin Users. Only Users with
+valid, approved role combinations that grant Admin count toward this
+invariant. Enforce it atomically, including for concurrent role changes; a
+non-serialized count-then-update is insufficient.
+- **Approved Technical Decision — Admin Role Row Mutex:** Within the same
+transaction as a role replacement, acquire a lock on the canonical Admin
+Role row before authoritative role-state reads. Then lock affected User rows
+in ascending ID order, followed by pivot rows. Re-read actor authorization
+and effective Admin state after locking. A missing canonical Admin Role row
+fails closed. Every production path that changes effective Admin membership,
+including the TD-11 provisioning command, must use this protocol. A Laravel
+transaction retry must rerun the entire transaction callback. This is an
+application-level concurrency protocol, not a database constraint.
+- Concurrent complete replacements for the same User are serialized; the
+last successful write in transaction order wins.
+- Existing Users whose role sets are prohibited or not explicitly approved
+have no effective roles for protected operations until reviewed. Preserve
+their User and `USER_ROLE` records until review; do not automatically delete
+or rewrite them or grant protected permissions through any role in the
+invalid set. Public operations that do not require an assigned role are not
+blocked solely because of an invalid assignment.
+- An authorized Admin may explicitly correct another User's invalid or
+unapproved legacy set by submitting a complete replacement that satisfies
+the approved canonical-role and combination rules. Do not silently or
+automatically modify legacy assignments. Preserve the existing `USER_ROLE`
+records until the explicit replacement succeeds; validation or transaction
+failure must leave the original assignments unchanged. Last-Admin protection
+applies. A successful correction gives the User the Union grants of the
+resulting valid role set, subject to ownership and visibility restrictions.
 
 Authorization checks the union of permissions granted by a User's assigned Roles.
+
+A User's effective permissions are the union of all permissions granted by their assigned Roles.
+
+- A permission granted by any assigned Role is included in the User's effective permission set.
+- A Role that does not grant a permission does not override another Role's grant.
+- Not Specified permissions must not be inferred as granted.
+- Union applies only to valid Role combinations. Invalid combinations provide
+no effective Role grants for protected operations.
+- Resource Ownership and data visibility restrictions remain independently enforced.
+- No separate Explicit Deny Override mechanism is introduced under the current design.
 
 ### 2.3 User Role
 
@@ -102,16 +159,31 @@ Represents a catalogue product.
 
 - `id`: primary key.
 - `category_id`: required foreign key to `CATEGORY.id`, using `ON DELETE RESTRICT ON UPDATE RESTRICT`.
-- `sku`: required `VARCHAR(64)`, manually supplied by Admin or Manager at Product creation, globally unique with case-insensitive comparison, and immutable afterward. Archival retains the SKU, which cannot be reassigned to another Product. SKU format and validation rules remain open.
-- `name` and optional `description`: confirmed Product information. Optional
-  `image_reference` is also a confirmed requirement and stores a Storage Key
-  or relative path, but it is missing from the current migration and live
-  schema (Implementation Gap). Its physical length remains unapproved; a new
-  migration is planned to close the gap.
+- `sku`: required `VARCHAR(64)`, manually supplied by Admin or Manager at
+  Product creation, trimmed, ASCII-only, 1–64 characters, globally unique with
+  case-insensitive comparison, and immutable afterward. No SKU naming pattern
+  is approved. Edge whitespace is trimmed, but NUL bytes are preserved,
+  including at either edge. Archival retains the SKU, which cannot be reassigned.
+- `sku_key`: `VARBINARY(64)`, generated virtually as
+  `CAST(LOWER(sku) AS BINARY)`, with a UNIQUE index. It folds ASCII letters to
+  lowercase while preserving every other ASCII byte. The original `sku`
+  remains unchanged; its collation-based unique index is replaced because
+  that collation treats distinct control characters as equal.
+- The SKU key migration checks existing values and collisions before changing
+  indexes. Coordinate writes during migration; MySQL DDL commits implicitly and
+  a failure may require inspection of partially applied schema changes.
+  Rollback refuses if existing SKUs collide under the old collation.
+- `name` and optional `description`: confirmed Product information. Description
+  uses nullable `MEDIUMTEXT` to support the approved 65,535-character API limit
+  for multibyte text. Reverting to `TEXT` requires all stored descriptions to
+  fit its 65,535-byte limit.
+- `image_reference`: nullable `VARCHAR(512)` attribute added by the Product
+  Image Reference migration. It stores a Storage Key relative to the image
+  storage root, not an absolute path or complete URL.
 - `is_active`: `TINYINT(1) NOT NULL DEFAULT 1`; Products are Active by default.
 - A Product may have zero or more independent `PRODUCT_PRICE` records. Product has no direct current Selling Price or Cost Price fields.
 
-Each Product has exactly one Inventory record. A Product can appear in many Order Items and Cart Items. Product archival preserves historical Orders and Inventory Transactions.
+A Product may have zero or one Inventory record. A Product can appear in many Order Items and Cart Items in the future design. Product archival preserves existing Inventory and Inventory Transactions.
 
 ### 2.6 Product Price
 
@@ -143,10 +215,14 @@ Represents the current stock record for one Product.
 
 - `id`: primary key.
 - `product_id`: required, unique foreign key to `PRODUCT.id`.
-- `current_stock`: current available stock quantity using `INT UNSIGNED`; a
-Product's record is created automatically with `current_stock = 0`.
+- `current_stock`: current available stock quantity using `INT UNSIGNED`, with
+  database default zero if an Inventory row is created.
 
-Inventory quantities are changed through Inventory Transactions, not through uncontrolled direct edits.
+Product creation and availability reads do not create an Inventory row.
+Customer availability maps a missing or zero-stock row to `OUT_OF_STOCK` without
+hiding an otherwise eligible Product. Only this read-only boundary is
+implemented; controlled stock changes and Inventory Transactions are future
+Inventory Management work.
 
 ### 2.8 Inventory Transaction
 
@@ -373,7 +449,7 @@ The following are the 22 confirmed relationship categories. Cardinality is writt
 1. **User to Role:** many-to-many through `USER_ROLE`. A User may have zero or many role assignments, and a Role may be assigned to zero or many Users.
 2. **Category to Product:** one-to-many. A Category may have zero or many Products; every Product belongs to exactly one Category.
 3. **Product to Product Price:** one-to-many. A Product may have zero or many Product Price records; every Product Price belongs to exactly one Product and one currency.
-4. **Product to Inventory:** mandatory one-to-one. Every Product has exactly one Inventory record, and every Inventory record belongs to exactly one Product.
+4. **Product to Inventory:** zero or one Inventory row per Product; every Inventory row belongs to exactly one Product.
 5. **Inventory to Inventory Transaction:** one-to-many. An Inventory record may have zero or many Transactions; every Transaction belongs to exactly one Inventory record.
 6. **User to Inventory Transaction (`user_id`):** one-to-many with an optional Transaction-side User. A User may perform zero or many Transactions; a system-generated Transaction has no User performer.
 7. **Order to Inventory Transaction (`order_id`):** one-to-many with an optional Transaction-side Order. An Order may have zero or many related Transactions; a manual Transaction has no Order.
@@ -429,7 +505,7 @@ erDiagram
         string sku UK "VARCHAR(64); case-insensitive; provided at creation; immutable"
         string name
         string description
-        string image_reference "confirmed optional; absent in current schema; Storage Key/relative path"
+        string image_reference "nullable VARCHAR(512); Storage Key/relative path"
         boolean is_active
     }
 
@@ -564,7 +640,7 @@ erDiagram
     CATEGORY ||--o{ PRODUCT : contains
     PRODUCT ||--o{ PRODUCT_PRICE : priced_in
     CURRENCY ||--o{ PRODUCT_PRICE : denominates
-    PRODUCT ||--|| INVENTORY : has
+    PRODUCT ||--o| INVENTORY : has
 
     INVENTORY ||--o{ INVENTORY_TRANSACTION : records
     USER o|--o{ INVENTORY_TRANSACTION : performs
@@ -637,11 +713,12 @@ All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT`.
 
 ### Confirmed constraints
 
-- SKU is required `VARCHAR(64)`, manually supplied at Product creation, globally unique with case-insensitive comparison, and immutable after creation. Archived Products retain their SKU, which cannot be reassigned.
+- SKU is required `VARCHAR(64)`, trimmed, ASCII-only, 1–64 characters, manually supplied at Product creation, globally unique with case-insensitive comparison, and immutable after creation. No SKU naming pattern is required. Archived Products retain their SKU, which cannot be reassigned.
 - `(PRODUCT_PRICE.product_id, PRODUCT_PRICE.currency_code)` is unique, so each Product/Currency combination with a price has exactly one current record. Selling Price and Cost Price are required in the same currency.
 - Product Price `price_version` starts at 1. Each actual Selling Price change increments it by exactly one, including restoring a prior value; Cost Price and other field changes do not increment it. Selling Price and version changes are atomic, and changing one currency record does not affect others. The current record is updated in place; no Price History entity or table is added.
 - Category names are unique among Active Categories using case-insensitive, accent-sensitive comparison after trimming leading and trailing whitespace. Archived Category names may be reused, and reactivation must reject an active-name conflict.
-- A Product has exactly one Inventory record, created with stock zero.
+- A Product has at most one Inventory row; Product creation and availability
+  reads do not create it. Missing Inventory is `OUT_OF_STOCK` for Customers.
 - Inventory quantities are changed through controlled Inventory Transactions. Operations that would make stock negative must be rejected.
 - `INVENTORY_TRANSACTION.quantity > 0`; `movement_direction` is `IN` or `OUT`. Quantity is positive `INT UNSIGNED`; transaction type and direction use VARCHAR fields with database CHECK constraints, while backend validation enforces allowed type/direction combinations.
 - Inventory Transaction reference numbers are unique and system-generated.
@@ -662,7 +739,7 @@ All foreign keys use `ON DELETE RESTRICT ON UPDATE RESTRICT`.
 - A User may have multiple historical Carts but can have at most one Active Cart. The approved generated `active_user_id` plus UNIQUE index enforces this without making `CART.user_id` globally unique.
 - Active Category names are unique case-insensitively and accent-sensitively after trimming leading and trailing whitespace, equivalent to `LOWER(TRIM(name))` with an accent-sensitive comparison.
 - Saved Addresses belong only to their owning User and store country as `CHAR(2)` ISO alpha-2. At most one Saved Address per User is Default; the approved generated `default_user_id` plus UNIQUE index enforces this. A valid designated Default is required for Checkout even when another eligible address is selected. Deleting the current Default requires designating another valid Default first.
-- Product and Category `is_active` use `TINYINT(1) NOT NULL DEFAULT 1`, so both are Active by default. Product `description` and `image_reference` are optional in the confirmed design. `image_reference` is missing from the current schema (Implementation Gap); a future migration must add it. Its physical length remains open.
+- Product and Category `is_active` use `TINYINT(1) NOT NULL DEFAULT 1`, so both are Active by default. Product `description` is optional in the confirmed design. `image_reference` is nullable `VARCHAR(512)` and stores a relative Storage Key, not an absolute path or complete URL.
 - `CART_ITEM.quantity` is `INT UNSIGNED` and must pass `CHECK(quantity > 0)`.
 - `ORDER_ITEM.sku_snapshot` is required as `VARCHAR(64)`.
 - Checkout Idempotency uses `idempotency_key VARCHAR(128) NOT NULL` and a server-generated SHA-256 `intent_fingerprint BINARY(32)`. Canonical serialization followed by SHA-256 is confirmed; exact fingerprint field set and response-storage schema remain open. Records are permanently retained for the MVP and have no `record_status`.
@@ -774,9 +851,10 @@ Historical inventory-cost field details are not yet fully specified. The require
 The following implementation details remain open; they do not reopen approved
 business rules or physical schema decisions:
 
-- **Remaining lengths and validation:** Category/Product names, address fields,
-  and other lengths not explicitly approved; `image_reference VARCHAR(512)`
-  remains proposed. Input validation limits also remain open.
+- **Remaining lengths and validation:** Category names, address fields,
+  and other lengths not explicitly approved. Product Name, Description, and
+  SKU validation lengths are now approved; `image_reference VARCHAR(512) NULL`
+  is implemented.
 - **Checkout Idempotency:** exact fingerprint field set and response-storage
   schema.
 - **Order Item history:** no additional Product snapshots beyond the approved

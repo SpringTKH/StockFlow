@@ -5,11 +5,14 @@
 
 This document uses [REQUIREMENTS.md](./REQUIREMENTS.md) as the authority for confirmed business behavior. The six approved Task 2.5 schema reviews and approved transaction/locking decisions recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) are authoritative; other draft API details remain unapproved unless separately confirmed.
 
-**Implementation status:** These are target responsibilities and ownership
-boundaries, not evidence that Laravel modules or services already exist.
-Authentication, authorization, customer isolation, and business workflows are
-planned work. Detailed lock ordering remains an Open Decision under the Task
-2.7 Human Review Decision Register.
+**Implementation status:** The responsibilities below are the target design,
+not proof that every module is implemented. Authentication and registration,
+role assignment, Category, Product, Product Price, Customer catalogue and
+read-only Inventory availability exist. Full Inventory Management, Cart,
+Checkout, Orders, Payments, fulfilment and Shipping Address Management do not.
+The React frontend is deferred. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md)
+for evidence and open decisions. The approved Role Assignment lock order is
+documented below; other workflow lock ordering remains subject to decisions.
 
 ## 1. Module Responsibility Matrix
 
@@ -21,7 +24,33 @@ planned work. Detailed lock ordering remains an Open Decision under the Task
 - **Information/operations exposed:** Authenticated actor and applicable role/account context; Customer account-country updates and role assignment/replacement by Admin only. Role assignment grants no permissions beyond those defined for the assigned role.
 - **Dependencies:** Other modules may consume actor identity and role/country context; Identity & Access does not own their business rules.
 - **Must not control:** Product, Inventory, Cart, Order, Payment Attempt, or saved-address lifecycle and state.
-- **Security boundary:** Registration automatically assigns Customer and cannot select an internal role. Only Admin may assign or replace user roles; Manager, Staff, Viewer, and Customer may not. Customers cannot be combined with internal roles; Admin + Manager is permitted; Staff + Viewer is prohibited. Other role combinations remain unspecified and are Open Questions; no additional combinations are inferred or approved. How role changes affect existing sessions, whether Admin may replace their own role, and protection of the last remaining Admin remain Open Questions. Authentication/session mechanism, complete internal account provisioning, and account lifecycle administration remain open/deferred. No further internal account-management permissions are implied.
+- **Security boundary:** Registration automatically assigns Customer and cannot select an internal role. Only an actor with valid Admin authorization may assign or replace another user's roles. An Admin may replace their own non-Admin roles only if the complete resulting set retains Admin; they cannot remove their own Admin role. Legacy Role Correction must target another user.
+  Assignment uses only the canonical system-defined roles (Admin, Manager,
+  Staff, Viewer, Customer) and replaces the complete role set; omitted roles
+  are removed. An empty set is permitted subject to atomic last-Admin
+  protection.
+  Single-role assignments are valid; Admin + Manager is allowed; Staff +
+  Viewer and Customer + any internal role are prohibited. Other multi-role
+  combinations are rejected until explicitly approved.
+  Invalid or unapproved existing combinations provide no effective roles for
+  protected operations until reviewed; only Users with valid, approved role
+  combinations count as effective Admins for Last Admin Protection. Preserve
+  their records; public operations not requiring an assigned role remain
+  available.
+  An authorized Admin may explicitly correct another user's invalid legacy
+  set through a complete valid replacement. Failed validation or transaction
+  leaves the original role assignments unchanged; no automatic cleanup occurs.
+  Complete replacements are serialized through the approved Admin Role Row
+  Mutex. Lock the Admin Role row first, then affected User rows in ascending
+  ID order, then pivot rows; re-read actor authorization and effective Admin
+  state after locking. Missing canonical Admin Role data fails closed, and
+  retries rerun the entire transaction callback. Concurrent replacements of
+  one User use Last Successful Write Wins.
+  Existing sessions remain valid after role changes, and requests use current
+  database role assignments. Sanctum cookie-based SPA authentication is
+  approved; complete internal account provisioning and account lifecycle
+  administration remain open/deferred. No further internal account-management
+  permissions are implied.
 - **Currency Master Data:** Currency is system-level reference data maintained through system configuration, rather than owned by a business module. Identity & Access owns the Customer Account Country context and its mapping to the default currency.
 
 ### 1.2 Product & Category
@@ -32,7 +61,7 @@ planned work. Detailed lock ordering remains an Open Decision under the Task
 - **Information/operations exposed:** Eligible product/category details, authoritative current prices and observed versions, lifecycle checks, and catalogue information. Catalogue presentation may combine Product & Category information with Inventory availability information.
 - **Dependencies:** Identity & Access for actor/country context; Inventory availability information may be composed for catalogue presentation through an explicit Inventory-owned interface or query contract. Checkout requests product/price validation from this owner.
 - **Must not control:** Stock balances or inventory transactions; Order creation or snapshots; Cart state; shipping addresses; Payment Attempts. It must not change stock while editing product data.
-- **Security boundary:** Admin/Manager manage products, categories, and prices and may view Cost Price. Staff/Viewer may view Selling Price but not Cost Price, subject to API authorization. Customers see only active eligible catalogue entries and the Product Price record matching their Account Country-derived default currency; they never see other currency records, Cost Price, or SKU. Zero-stock active products remain visible as Out of Stock.
+- **Security boundary:** Admin/Manager manage products, categories, and prices and may view Cost Price. Staff/Viewer may view both Active and Archived products, including SKU and Selling Price, but not Cost Price, subject to backend authorization. Customers see only Active eligible catalogue entries and the Product Price record matching their Account Country-derived default currency; they never see other currency records, Cost Price, or SKU. Zero-stock active products remain visible as Out of Stock.
 
 Product & Category must not directly access or modify Inventory's internal persistence. Any cross-module information access, including catalogue availability composition, follows an explicit interface or query contract owned by the module that provides the information. This is a conceptual boundary; it does not prescribe a Laravel implementation mechanism.
 
@@ -174,8 +203,8 @@ flowchart LR
 - Staff fulfilment access is scoped to a relevant Order and necessary delivery information from the immutable Order snapshot; it does not grant Saved Address browsing or Customer profile access.
 - Only Admin/Manager may view Cost Price. Customer Selling Price visibility is limited to the Account Country-derived default currency record; other currency records are not exposed.
 - Customers may view Payment Attempts only for their own Orders. Admin, Manager, and Staff may view Payment Attempts across Orders; Viewer cannot view them.
-- Staff/Viewer Cost Price access is prohibited. Customer SKU access is prohibited. Staff/Viewer SKU visibility remains an open question.
+- Staff/Viewer Cost Price access and Customer SKU access are prohibited. Under approved TD-10, Staff and Viewer may see SKU.
 - Product and Inventory operations must enforce the role-specific permissions in Requirements. System-generated inventory movements cannot be directly manipulated by employees.
-- Do not infer permissions beyond the confirmed requirements. Unspecified role combinations remain Open Questions; no additional role combinations are inferred or approved.
+- Do not infer permissions beyond the confirmed requirements. Other multi-role combinations remain unapproved and are rejected until explicitly approved; no additional role combinations are inferred or approved.
 
 See [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md) for architecture principles and pending decisions, and [SYSTEM_WORKFLOW.md](./SYSTEM_WORKFLOW.md) for actor and transition details.

@@ -19,7 +19,7 @@ The system consists of three primary technical components:
 - Backend: PHP 8.4 + Laravel REST API
 - Database: MySQL
 
-The frontend communicates with the backend through REST APIs. The backend handles business logic, authorization, data validation, and database operations.
+The approved frontend communicates with the backend through REST APIs. The backend handles business logic, authorization, data validation, and database operations. The React frontend and browser integration are not implemented in the Week 3 scope; see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
 
 ## 2. System Users
 
@@ -143,9 +143,34 @@ flowchart TD
     Product --> Catalogue
 ```
 
-**Note:**
+**Implementation decision:**
 
-Detailed authentication implementation and session/token strategy remain to be decided during later technical design.
+Cookie-based SPA authentication uses Laravel Sanctum and the session guard.
+Role authorization remains backend-enforced work; role assignments are read
+from current database state on each request rather than treated as session
+data.
+
+**Approved authorization architecture:**
+
+- `auth:sanctum` handles authentication. Laravel Policies are the primary
+  resource-level authorization mechanism; Gates are reserved for genuinely
+  resource-independent abilities. Laravel's `can` middleware invokes the
+  applicable authorization check at the request boundary.
+- A code-defined Role-to-Ability Map grants only explicitly approved abilities.
+  Effective abilities use the union of grants from current database roles
+  only when the user's role combination is valid, as defined in
+  [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) Section 2.2. Invalid role
+  combinations provide no effective role grants for protected operations.
+  There is no global Admin bypass, explicit-deny override, Permission table,
+  Role Permission junction table, or third-party RBAC package.
+- Resource ownership and field visibility remain independent restrictions on
+  role grants. Collection endpoints use authorization-aware query scoping;
+  resource or DTO allowlists enforce field-level visibility.
+- Role checks must not be duplicated across middleware, controllers, Gates,
+  and Policies. Not Specified abilities are not inferred as granted.
+
+The approved mechanism selection does not complete the Role-to-Ability Map or
+resolve the open decisions listed in Section 7.8.4.
 
 
 ### 5.2 Product & Category Management
@@ -168,8 +193,23 @@ Detailed authentication implementation and session/token strategy remain to be d
 
 - Admin and Manager can manage products and categories.
 - Staff and Viewer have read-only access to products.
-- Customers can browse eligible active products.
-- Cost Price and internal SKU information must not be exposed to Customers.
+- Unauthenticated Visitors may browse the public Product Catalogue.
+- Visitors and Customers may view Product List and Details only for Active
+  Products belonging to Active Categories.
+- Visitor responses may expose Product Name, Description, Category, and Image
+  Reference. Visitor responses hide SKU, Selling Price, Cost Price, and
+  internal-only fields.
+- Visitor Selling Price remains hidden because a Visitor has no Account
+  Country from which to derive a currency. StockFlow must not add a default
+  currency, geolocation-based currency selection, or currency conversion.
+- Customer responses expose only the matching Account Country-derived currency
+  Selling Price and do not expose SKU or Cost Price.
+- Cart operations and Checkout require an authenticated Customer. Customer
+  order access remains Own Only.
+- Visitor is not a database role and must not be added to RoleSeeder,
+  RoleSetRules, or RoleAbilityMap.
+- Cost Price and internal SKU information must not be exposed to Visitors or
+  Customers.
 - Admin and Manager may view all supported Product Price currency records and Cost Price. Staff and Viewer may view Selling Price but never Cost Price, subject to API authorization. Customers may view only the Product Price record matching their Account Country-derived default currency and never see other currency records or Cost Price.
 - Only authorized users can modify product and category information.
 
@@ -623,13 +663,15 @@ acquisition order remains open.
 
 ### 7.1 API Conventions
 
-StockFlow exposes a REST-style API under the `/api` prefix. The API is consumed by the React + TypeScript frontend and implemented by the Laravel backend.
+StockFlow exposes a REST-style Laravel API under the `/api` prefix. A React + TypeScript frontend is the intended consumer, not a verified existing integration. See [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) for implemented endpoints; future examples below are design only.
 
 #### 7.1.1 General Conventions
 
 - JSON is used for request and response bodies.
 - Authentication is required unless an endpoint is explicitly marked Public.
 - Authorization must always be enforced by the backend. Hiding frontend controls is not an authorization mechanism.
+- **Approved Technical Decision:** Reject unknown request fields. Do not silently ignore unrecognized body properties.
+- **Approved Technical Decision:** Role lists in API responses use the deterministic order Admin, Manager, Staff, Viewer, Customer.
 - The backend is responsible for calculating prices, currency, shipping fees, stock changes, payment deadlines, and aggregate statuses. Clients must not submit authoritative values for these fields.
 - Customer-facing responses must not expose internal-only fields such as Cost Price or SKU.
 - List endpoints may support pagination, filtering, and sorting. Exact query parameters and pagination format remain implementation details.
@@ -650,7 +692,21 @@ StockFlow exposes a REST-style API under the `/api` prefix. The API is consumed 
 | `422` | Request validation failed |
 | `429` | Rate limit exceeded |
 
-Error responses should use consistent machine-readable error codes and human-readable messages. Validation errors should identify invalid fields where practical.
+**Approved Technical Decision — Common Error Response Envelope:** All API
+errors use a machine-readable code and human-readable message:
+
+```json
+{
+  "error": {
+    "code": "...",
+    "message": "..."
+  }
+}
+```
+
+Validation errors may also include `errors` for field-specific details.
+Specific error codes and messages remain endpoint-specific unless separately
+approved.
 
 #### 7.1.3 Idempotency
 
@@ -692,7 +748,7 @@ association, but its original Key and Request remain permanently bound.
 | POST | `/api/logout` | Log out the current user | Authenticated |
 | GET | `/api/me` | Retrieve current user profile and roles | Authenticated |
 | PATCH | `/api/me/account-country` | Update Customer Account Country | Customer |
-| PUT | `/api/users/{userId}/roles` | Assign or replace a user's roles | Admin |
+| PUT | `/api/users/{userId}/roles` | Replace a user's complete role set | Admin; self-edit only while retaining Admin |
 
 #### 7.2.2 Registration
 
@@ -700,8 +756,8 @@ Request:
 
 ```json
 {
-  "name": "Spring Ken Ho",
-  "email": "ken@example.com",
+  "name": "Alex Tan",
+  "email": "alex@example.com",
   "password": "********",
   "account_country": "Malaysia"
 }
@@ -729,13 +785,20 @@ Expected errors: `400`, `409` (duplicate email), `422`.
 
 #### 7.2.3 Login, Logout and Current User
 
-- Login accepts `email` and `password`.
-- Invalid credentials return a generic `401` response without revealing which credential was incorrect.
-- Restricted accounts may return `403`; excessive login attempts may return `429`.
-- Logout invalidates the current authentication context.
-- `GET /api/me` returns the authenticated user's profile and roles without passwords, hashes, tokens, or other sensitive authentication data.
-
-The concrete authentication mechanism (e.g. Laravel Sanctum or JWT), token/session lifecycle, password reset, and email verification remain implementation/design decisions.
+- Login accepts `email` and `password`, authenticates through the session guard,
+and regenerates the session ID after success. Invalid credentials return a
+generic `401` without revealing which credential was incorrect. Successful
+login returns an allowlisted profile and roles; no Bearer Token is issued.
+- Logout requires authentication, invalidates only the current session, and
+regenerates the CSRF token.
+- `GET /api/me` requires authentication and returns the current profile and
+database role assignments without passwords, hashes, tokens, session IDs, or
+other authentication secrets. Role changes do not invalidate existing
+sessions, but subsequent requests must use the current database assignments.
+- Sanctum cookie-based SPA authentication is the approved mechanism. Laravel
+rate-limiting facilities are available, but a numeric login-attempt policy is
+not approved or configured.
+- Password reset and email verification remain outside the approved scope.
 
 `PATCH /api/me/account-country` request:
 
@@ -758,7 +821,7 @@ default currency. The lock acquisition order remains open.
 
 #### 7.2.4 Role Assignment
 
-Request:
+**Approved API Contract:**
 
 ```json
 {
@@ -768,18 +831,94 @@ Request:
 
 Rules:
 
-- Only Admin may call this endpoint.
-- The `roles` array represents the complete target role set.
-- The backend validates permitted role combinations.
-- `Admin + Manager` is an allowed combination.
-- `Staff + Viewer` is not permitted.
-- `Customer` cannot be combined with internal roles.
-- Other role combinations remain unspecified and must not be inferred by implementation.
-- The response returns the updated user's identifier, username, name, and roles.
-- Any `username` field in this response is an unapproved draft API detail, not
-part of the approved User schema.
+- Only an actor with valid Admin authorization may assign or replace another
+user's roles. An Admin may replace their own non-Admin roles only if the
+complete resulting set retains Admin; they cannot remove their own Admin
+role.
+- Require a `roles` array of canonical role-name strings. Reject duplicate
+values and unknown role names. An empty array is allowed subject to Last
+Admin Protection. Unknown request fields are rejected under the global API
+standard in Section 7.1.1.
+- Legacy Role Correction must target another user. The submitted set must
+replace that user's complete existing role set and satisfy all approved
+canonical-role and combination rules.
+- Role assignment replaces the target user's complete role set. Omitted
+roles are removed; an empty set is permitted subject to last-Admin
+protection. Single-role assignments are valid.
+- Assign only the canonical system-defined roles: Admin, Manager, Staff,
+Viewer, and Customer. A database row existing in `roles` is not by itself
+sufficient to establish that it is a valid canonical role.
+- `Admin + Manager` is allowed. `Staff + Viewer` and Customer with any
+internal role are prohibited. Other multi-role combinations must be rejected
+until explicitly approved. Any set containing a prohibited combination
+remains prohibited even if it also contains Admin and Manager.
+- Last Admin Protection must prevent the system from reaching zero valid
+effective Admin users. Only users with valid, approved role combinations
+that grant Admin count toward this invariant. Invalid or unapproved legacy
+combinations do not count.
+- Existing users with prohibited or not-explicitly-approved role combinations
+must be treated as having no effective roles for protected operations until
+reviewed. Preserve existing user and role-assignment records; do not
+automatically delete or rewrite them or grant protected permissions through
+any role in an invalid combination. Public operations that do not require an
+assigned role are not blocked solely because of an invalid assignment.
+- An authorized Admin may explicitly correct another user's invalid or
+unapproved legacy combination through this complete replacement operation.
+The submitted set must satisfy all approved canonical-role and combination
+rules. Existing assignments are not modified until that explicit replacement
+succeeds; validation or transaction failure leaves the original assignments
+unchanged. Last-Admin protection applies. A successful correction grants
+only the effective Union permissions of the resulting valid role set, subject
+to ownership and field visibility. No automatic cleanup is permitted.
+- A user with no roles cannot perform protected operations.
+- Role changes do not invalidate existing sessions. Subsequent API requests
+must use the latest database role assignments.
 
-Expected errors: `401`, `403`, `404`, `422`.
+**Approved Technical Decision — Admin Role Row Mutex and Transaction Protocol:**
+
+- Acquire a lock on the canonical Admin Role row inside the same database
+  transaction as the role replacement, before authoritative role-state reads.
+- Use this lock order: Admin Role row, affected User rows in ascending ID
+  order, then pivot rows.
+- Re-read actor authorization and effective Admin state after locking. Perform
+  the role replacement and Last Admin check in the same transaction.
+- A missing canonical Admin Role row fails closed. Every production path that
+  changes effective Admin membership, including First Admin provisioning
+  under TD-11, must use this mutex protocol.
+- Concurrent replacements targeting the same User are serialized. Last
+  Successful Write Wins in transaction order.
+- A failed operation rolls back completely. A Laravel transaction retry must
+  repeat the entire transaction callback. External side effects, if any, may
+  occur only after commit.
+- This application-level protocol does not protect against writes that bypass
+  it. Concurrency tests must use independent database connections.
+
+The approved request is a complete role-set replacement. The successful
+response is `200 OK` and contains only the target User ID and final roles.
+Role names in the response use the deterministic ordering defined in
+Section 7.1.1.
+The previously proposed `data` wrapper remains an example format; the
+approved decision does not require that outer wrapper:
+
+```json
+{
+  "data": {
+    "id": 123,
+    "roles": ["Admin", "Manager"]
+  }
+}
+```
+
+The response contains no username, email, Account Country, or unrelated
+profile data.
+
+**Approved Target ID Error:** A malformed `userId` and a well-formed ID with
+no matching User both return `404 NOT_FOUND` using the same error response
+structure and a generic message.
+
+All other failures use the approved common error envelope in Section 7.1.2.
+Exact error codes and messages beyond `NOT_FOUND` remain endpoint-level
+implementation details unless separately approved.
 
 ### 7.3 Product & Category Management API
 
@@ -796,29 +935,96 @@ Expected errors: `401`, `403`, `404`, `422`.
 | GET | `/api/products/{productId}/prices` | List Product Price records with role-based field visibility | All roles |
 | PUT | `/api/products/{productId}/prices/{currency_code}` | Create or update a currency price record | Admin, Manager |
 
+The six base Product endpoints were implemented on Day 5. The separate Product
+Price endpoints were implemented on Day 6; see
+[API_DOCUMENTATION.md](./API_DOCUMENTATION.md) for the current contract.
+
+The six base Product endpoints use the common `{"data": ...}` success
+response wrapper. Create returns `201`, Update returns `200`, Archive returns
+`200`, and Reactivate returns `200`. Malformed and nonexistent Product IDs
+both return `404 NOT_FOUND`. Duplicate SKU returns `409 CONFLICT`, validation
+failures return `422 VALIDATION_ERROR`, and unknown request fields are
+rejected as validation failures. Create does not require a `Location` header.
+
+Product List is paginated. The default page size is 20, the maximum is 100,
+and default ordering is Product ID ascending. Search, filtering, and custom
+sorting are not included.
+
 #### 7.3.2 Product Rules and Data Visibility
 
+- Unauthenticated Visitors may access the public Product List and Details
+  without registration or login.
+- Visitor and Customer public reads are restricted to Active Products belonging
+  to Active Categories.
+- Visitor-visible fields are Product Name, Description, Category, and Image
+  Reference. Visitor responses hide SKU, Selling Price, Cost Price, and
+  other internal-only fields.
+- Customer-visible fields follow the existing Account Country-to-Currency
+  mapping for Selling Price. Customers do not receive SKU or Cost Price.
+
+| Field | Visitor | Customer |
+|---|---|---|
+| SKU | Hidden | Hidden |
+| Selling Price | Hidden | Account Country-derived currency only |
+| Cost Price | Hidden | Hidden |
+
+- Visitor Selling Price is hidden: no default currency, geolocation-based
+  currency selection, or currency conversion is permitted.
+- Cart operations require authenticated Customer identity. Checkout requires
+  authenticated Customer identity. Customer order access remains Own Only.
+- Public Product List and Details must not require Sanctum authentication.
+- Visitor must remain separate from database roles and must not appear in
+  RoleSeeder, RoleSetRules, or RoleAbilityMap.
 - Admin and Manager may view SKU and Cost Price.
-- Staff and Viewer cannot view Cost Price.
-- Customer responses must not expose SKU or Cost Price.
+- Under approved TD-10, Staff and Viewer may view SKU but not Cost Price.
+  Customer responses must not expose either SKU or Cost Price.
 - Staff and Viewer can receive Selling Price but never Cost Price; Customer product responses include only the matching default-currency Selling Price.
+| Field | Admin | Manager | Staff | Viewer |
+|---|---|---|---|---|
+| Product Name | Yes | Yes | Yes | Yes |
+| Description | Yes | Yes | Yes | Yes |
+| Category | Yes | Yes | Yes | Yes |
+| Image Reference | Yes | Yes | Yes | Yes |
+| SKU | Yes | Yes | Yes | Yes |
+| Selling Price | Yes | Yes | Yes | Yes |
+| Cost Price | Yes | Yes | No | No |
+| `is_active` | Yes | Yes | Yes | Yes |
 - For Customer requests to `GET /api/products/{productId}/prices`, return only the Product Price Record matching that Customer's Account Country-derived default currency. Never expose other currency records or Cost Price to Customers. Admin and Manager may view all supported currency records and Cost Price. Staff and Viewer may view Selling Price but never Cost Price, subject to the documented API authorization rules.
 - Customers see only Active Products belonging to Active Categories with a complete Product Price record matching the Account Country-derived default currency. Products without a matching record are hidden; there is no fallback price or conversion.
 - Active Products with zero available stock remain visible as Out of Stock.
-- Product creation accepts `name`, `category_id`, and a manually supplied `sku` from Admin or Manager; `description`, Product Price records, and `image` are optional. A Product may have no price record and remain Active.
+The implemented base Product API does not yet compose stock availability.
+- Product creation accepts `name`, `category_id`, a manually supplied `sku`,
+optional `description`, and optional `image_reference` from Admin or Manager.
+It does not accept Product Price records. A Product may have no price record
+and remain Active.
 - SKU must be globally unique and cannot be changed through Product updates. The backend does not generate it. Archiving retains the SKU, which cannot be reassigned to another Product.
-- SKU is `VARCHAR(64)` with case-insensitive uniqueness. SKU format and
-validation rules remain open.
+- SKU is required, trimmed, ASCII-only, 1–64 characters, and globally
+case-insensitively unique. Edge whitespace is trimmed; NUL bytes are preserved,
+including at either edge. No SKU naming pattern is approved.
+- Product Name is required, trimmed, and limited to 255 characters.
+- Description is optional and nullable, with a maximum of 65,535 characters.
 - Category names are unique among Active Categories after trimming leading
 and trailing whitespace, using case-insensitive, accent-sensitive comparison.
 The approved generated-column plus UNIQUE-index strategy enforces this rule.
 - Product and Category are Active by default. Product Price Selling Price and
 Cost Price are nonnegative `DECIMAL(12,2)` values; zero is allowed.
-- Optional `image_reference` stores a Storage Key/relative path. The proposed
-`VARCHAR(512)` length is not approved.
+- Optional `image_reference` is implemented as nullable `VARCHAR(512)` by the
+Product Image Reference migration. It stores a Storage Key relative to the image
+storage root, not an absolute filesystem path or complete URL. `null` means no
+image. The Product API accepts and returns the string; image upload, processing,
+and storage lifecycle management remain future work.
 - A Product belongs to one Category. The Category must be Active when creating a Product or changing its Category.
 - Product creation does not accept stock quantity. Inventory is changed only through Inventory APIs.
 - Product status is managed through archive/reactivate operations.
+- Archive changes only lifecycle state and is idempotent. It does not delete
+the Product, Inventory data, or historical data. Repeated Archive requests
+return `200 OK` and accept an empty body; unknown fields return
+`422 VALIDATION_ERROR`.
+- Reactivate is idempotent and returns `200 OK` when successful or repeated.
+Reactivate succeeds only if the associated Category is Active. A reactivation
+of a Product whose Category is Archived returns `409 CONFLICT` and leaves the
+Product Archived. Reactivate accepts an empty body and rejects unknown fields
+with `422 VALIDATION_ERROR`.
 - Product Price records are managed independently by Admin and Manager. Each record uses a `currency_code` and contains Selling Price and Cost Price in that currency. A Product/Currency combination has at most one current record; changes update that record in place. `price_version` starts at 1 and increments by exactly one only for an actual Selling Price change. Cost Price and other field changes do not increment it, and changes to one currency-specific record do not affect another. Only Admin and Manager can view or manage Cost Price.
 - Archiving does not physically delete the Product, its stock/history, or existing Cart Items.
 - Reactivation is blocked if the Product's Category is Archived.
@@ -828,12 +1034,21 @@ Cost Price are nonnegative `DECIMAL(12,2)` values; zero is allowed.
 
 | Method | Endpoint | Purpose | Access |
 |---|---|---|---|
-| GET | `/api/categories` | List categories | Internal roles; Customer receives active catalogue categories only |
-| GET | `/api/categories/{categoryId}` | Retrieve category details | Internal roles; Customer visibility limited to active catalogue data |
+| GET | `/api/categories` | List categories | Visitor and Customer: Active Categories only; internal roles: all lifecycle states |
+| GET | `/api/categories/{categoryId}` | Retrieve category details | Visitor and Customer: Active Categories only; internal roles: all lifecycle states under the existing Policy |
 | POST | `/api/categories` | Create a category | Admin, Manager |
 | PUT | `/api/categories/{categoryId}` | Update a category | Admin, Manager |
 | PATCH | `/api/categories/{categoryId}/archive` | Archive a category | Admin, Manager |
 | PATCH | `/api/categories/{categoryId}/reactivate` | Reactivate a category | Admin, Manager |
+
+Approved Category API decisions:
+
+- Visitor access to Category List and Details is unauthenticated and Active-only. Visitor is not a database role and is not added to the roles table or RoleAbilityMap.
+- Category visibility depends on the Category's own lifecycle state, not Product availability. An Active Category remains visible even if it has no Active Products.
+- Public responses for Visitors and Customers contain only `id` and `name`. Internal responses for Admin, Manager, Staff, and Viewer contain only `id`, `name`, and `is_active`. Do not expose additional fields without separate approval. Category `description` is not part of the current schema.
+- Archived Categories may be renamed, and an update preserves Archived state. An Archived Category may reuse a name currently used by an Active Category, but it must pass the Active-name uniqueness check if later reactivated.
+- Archiving an already Archived Category and reactivating an already Active Category both succeed without changing state.
+- Duplicate Active Category names return HTTP `409 CONFLICT` whether detected by application validation or by the database UNIQUE constraint. Use the common API error envelope; do not expose SQL, constraint details, or database diagnostics.
 
 Category rules:
 
@@ -843,10 +1058,20 @@ Category rules:
 trimming leading and trailing whitespace.
 - The approved generated `active_category_name` and UNIQUE-index strategy
 enforces Active Category name uniqueness; reactivation must reject conflicts.
-- Updating a Category name must preserve the active-name uniqueness rule.
+- Updating an Active Category name must preserve the active-name uniqueness
+rule. Archived Category updates preserve Archived state and may reuse a name
+currently used by an Active Category; reactivation must pass the uniqueness
+check.
+- The database UNIQUE constraint is the final integrity guarantee for concurrent requests. Application validation provides understandable errors; a uniqueness race must be translated to the same `409 CONFLICT` status safely.
 - Archiving a Category does not automatically archive its Products.
 - Active Products in an Archived Category are hidden from the Customer Catalogue.
+- Category API results are not filtered by Product availability; Active Categories remain visible even when they have no Active Products.
 - Reactivation is blocked if another Active Category already uses the same name.
+- Categories cannot be permanently deleted.
+
+The approved endpoint request/response decisions and remaining Open Decisions
+are recorded in
+[WEEK_3_Day_4_Task_3.10_Review.md](./WEEK_3_Day_4_Task_3.10_Review.md#L77).
 
 ### 7.4 Inventory Management API
 
@@ -1299,15 +1524,15 @@ Inventory records. Their acquisition order remains open.
 
 This API overview records the approved business-level contracts. It does not finalize implementation details that remain open, including:
 
-- The concrete Laravel authentication mechanism and token/session configuration.
+- A numeric login rate-limit policy.
 - Exact pagination, filtering, and sorting query parameters.
-- The final common error-response envelope and exhaustive field-level validation messages.
-- Exact SKU format and validation rules.
+- Exhaustive field-level validation messages and endpoint-specific error codes beyond approved decisions.
+- Exact SKU format.
 - Product image storage and upload implementation.
 - Money uses `DECIMAL(12,2)` and exact decimal arithmetic. Presentation and serialization details remain open.
-- The final lock acquisition order across related records and tables. This
-  requires a later technical design and concurrency review; no replacement
-  sequence is approved here.
+- The final lock acquisition order across related records and tables for
+  workflows other than Role Assignment. Role Assignment uses the approved
+  Admin Role Row Mutex protocol in Section 7.2.4.
 - Automated Payment Success finalization/recovery and Payment Expiry execution
   remain Planned Work. Execution cadence/frequency, execution mechanism and
   deployment arrangement, batch size and processing limits, concurrent

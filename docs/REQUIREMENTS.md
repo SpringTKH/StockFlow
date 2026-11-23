@@ -10,17 +10,35 @@ StockFlow is a personal software development project to build an Inventory and O
 
 This document records 83 requirement decisions made across eight checkpoints. It does not specify the full application implementation or resolve the open questions listed below.
 
+### Week 3 implementation status — 2026-11-23
+
+This status does not alter the requirements below. Authentication and Customer
+registration, role replacement and authorization for implemented resources,
+Category and Product management, Product Price management, Customer catalogue
+filtering and read-only Inventory availability are implemented. Their selected
+test evidence and remaining verification gaps are recorded in
+[IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
+
+Full Inventory Management, Cart, Checkout, Orders, Payments, fulfilment and
+Shipping Address Management are not implemented. First Admin provisioning and
+other account lifecycle work remain deferred; unspecified workflow details
+remain blocked by open decisions. The React frontend and browser integration
+are deferred to proposed Week 4 work.
+
 ### Task 2.7 implementation status (review snapshot)
 
 This status is evidence about the reviewed implementation, not a change to the
 confirmed business requirements. The Laravel backend and MySQL schema are
 partially implemented; all 23 migrations were applied in the inspected
-environment. Authentication, RBAC, customer isolation, business workflows,
-payment handling, scheduler commands, and most application-level integrity
-rules remain future work. The confirmed optional Product `image_reference`
-requirement is not present in the current migration or live schema and is an
-implementation gap. See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md) for the review
-findings and Human Review decisions.
+environment. Sanctum cookie-based session authentication, including Customer
+registration, login, logout, and the current-user endpoint, is implemented.
+RBAC authorization, customer isolation, business workflows, payment handling,
+scheduler commands, and most application-level integrity rules remain future
+work. At the time of this review, the confirmed optional Product
+`image_reference` requirement was absent from the reviewed migration and live
+schema; it was implemented by a later additive migration.
+See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md) for the review findings and Human
+Review decisions.
 
 ## 2. Business Model and User Types
 
@@ -42,8 +60,9 @@ registering and logging in, place orders and access their own order history.
 - **Admin, Manager, Staff, and Viewer:** Internal role names used by the
 product, inventory, and order permission rules below. Permissions outside the functions specified here are not fully defined. Viewer can view basic information and statuses for all orders, but cannot create, cancel, or update orders, view Customer Shipping Addresses, or access additional Customer Personal Information through order viewing.
 - Confirmed role combinations: Admin + Manager is allowed; Staff + Viewer is
-prohibited; Customer cannot be combined with any internal role. Other role
-combinations remain unspecified.
+prohibited; Customer cannot be combined with any internal role. Other
+multi-role combinations remain unspecified and are rejected until explicitly
+approved.
 - **Internal employee:** The general user category responsible for managing
 products, inventory, and orders; permissions beyond the confirmed role
 combinations and functions remain unspecified.
@@ -56,20 +75,59 @@ Viewer, and Customer.
 
 #### Confirmed Requirements
 
-- Only Admin may assign or replace user roles. Manager, Staff, Viewer, and
-Customer may not assign or replace roles. Manager has no Role Management
-privileges.
+- The canonical system-defined roles are Admin, Manager, Staff, Viewer, and
+Customer. Role assignment must use these canonical roles only; the existence
+of a row in the `roles` table does not by itself make it a valid role.
+- Only an actor with valid Admin authorization may assign or replace another
+user's roles. Manager, Staff, Viewer, and Customer may not do so. An Admin
+may replace their own non-Admin roles only if the complete resulting role set
+retains Admin; they cannot remove their own Admin role. Legacy Role
+Correction must target another user.
 - Role assignment and replacement must be enforced by the backend.
+- Role assignment is complete role-set replacement. The submitted set is the
+target user's complete final role set, and omitted roles are removed.
+Additive assignment is not the default behavior.
+- Single-role assignments are valid. Admin + Manager is an allowed
+combination. Staff + Viewer and Customer + any internal role are prohibited.
+Other multi-role combinations are unspecified and must be rejected until
+explicitly approved. A set containing a prohibited combination remains
+prohibited even if it also contains an otherwise allowed combination.
+- An empty role set is permitted, subject to last-Admin protection. A user
+with no roles cannot perform protected operations.
+- Role changes must not leave the system with zero effective Admin users.
+Only users with valid, approved role combinations that grant Admin count
+toward this invariant. The condition must be enforced atomically, including
+for concurrent role changes; a non-serialized count-then-update is
+insufficient.
+- Existing users with prohibited or not-explicitly-approved role combinations
+must have no effective roles for protected operations until reviewed.
+Preserve their User and role-assignment records until review; do not
+automatically delete or rewrite them or grant protected permissions through
+any role in an invalid combination. Public operations that do not require an
+assigned role must not be blocked solely because of an invalid assignment.
+- An authorized Admin may explicitly correct another user's prohibited or
+not-explicitly-approved legacy role combination through complete role-set
+replacement. The replacement must satisfy all approved canonical-role and
+combination rules. Existing role assignments remain unchanged until that
+replacement succeeds; validation or transaction failure must leave them
+unchanged. A successful replacement corrects the legacy assignment, after
+which the valid role set receives its approved Union grants. This does not
+permit automatic cleanup or bypass authorization, ownership, field-visibility,
+or Last-Admin protections.
 - Customer registration automatically assigns the Customer role. Customers
 cannot select or assign internal roles during registration.
 - Role assignment does not grant permissions beyond those defined for the
 assigned role.
+- Existing authenticated sessions remain valid after role changes. Current
+role assignments must be checked from the database on subsequent API requests,
+not from a stale role snapshot in the session.
 - The supported Role reference data is seeded idempotently; repeated seeding
 must not create duplicate roles.
-- Existing role-combination constraints remain in effect: Customer cannot be
-combined with an internal role; Admin and Manager may be held simultaneously;
-Staff and Viewer cannot be held simultaneously. Other combinations remain
-unspecified.
+- Combined-role authorization uses Union semantics only for valid role
+combinations. Invalid combinations provide no effective role grants for
+protected operations. Role grants do not override resource ownership or field
+visibility restrictions, and Not Specified is not an implicit permission
+grant.
 
 Role assignment and replacement are distinct from complete internal account
 administration. Complete internal account provisioning, internal account
@@ -79,16 +137,34 @@ separately approved.
 
 #### Open Questions
 
-- How role changes affect existing authenticated sessions.
-- Whether an Admin may replace their own role.
-- Whether the system must prevent removal or replacement of the last remaining
-Admin.
 - Detailed internal account provisioning and administration workflows.
 
 ## 3. Confirmed Functional Requirements
 
 ### Customer and order functions
 
+- Unauthenticated Visitors may browse the public Product Catalogue without
+  registering or logging in.
+- Visitors may view Product List and Product Details. They may view Product
+  Name, Description, Category, and Image Reference.
+- Visitors are restricted to Active Products belonging to Active Categories.
+  They must not see Archived or ineligible Products.
+- Visitor Catalogue responses hide SKU, Selling Price, Cost Price, and all
+  other internal-only fields. Visitors have no Account Country, so no currency
+  may be derived or displayed to them. StockFlow must not introduce a default
+  currency, geolocation-based currency selection, or currency conversion.
+
+| Field | Visitor | Customer |
+|---|---|---|
+| SKU | Hidden | Hidden |
+| Selling Price | Hidden | Account Country-derived currency only |
+| Cost Price | Hidden | Hidden |
+
+Visitors and Customers may view Product Name, Description, Category, and
+Image Reference. Visitor and Customer Product Details are subject to the same
+Active Product and Active Category eligibility restriction.
+- Cart operations require authenticated Customer identity. Checkout requires
+  authenticated Customer identity, and Customer order access is Own Only.
 - Customers can register and log in before placing orders.
 - Customers can browse active products, including products with zero stock.
 - Customers can manage their shopping cart by changing item quantities,
@@ -150,6 +226,11 @@ delivery workflow. Admin and Manager update order statuses; Staff can view order
 - Admin and Manager can view, create, update, archive, and reactivate products.
 - Staff and Viewer can view products but cannot create, update, archive, or
 reactivate them.
+- Admin, Manager, Staff, and Viewer can view both Active and Archived Products
+in Product List and Product Details.
+- Product List is paginated with a default page size of 20 and a maximum page
+size of 100. Default ordering is Product ID ascending. Search, filtering, and
+custom sorting are not currently included.
 - Customers can view active products. Archived products do not appear in the
 customer-facing purchasable product list and cannot be used to create new orders.
 - Products with zero stock remain visible to customers with an “Out of Stock”
@@ -165,6 +246,17 @@ Historical orders and inventory transaction records are preserved, and archiving
 | Archive Products | Yes | Yes | No | No | No |
 | Reactivate Products | Yes | Yes | No | No | No |
 
+| Field | Admin | Manager | Staff | Viewer |
+|---|---|---|---|---|
+| Product Name | Yes | Yes | Yes | Yes |
+| Description | Yes | Yes | Yes | Yes |
+| Category | Yes | Yes | Yes | Yes |
+| Image Reference | Yes | Yes | Yes | Yes |
+| SKU | Yes | Yes | Yes | Yes |
+| Selling Price | Yes | Yes | Yes | Yes |
+| Cost Price | Yes | Yes | No | No |
+| `is_active` | Yes | Yes | Yes | Yes |
+
 ### Product identification, categories, images, and cost data (Questions 31–38)
 
 - SKU is required when creating a Product. Admin and Manager must provide it;
@@ -172,7 +264,12 @@ the system does not generate it automatically.
 - SKU must be globally unique and is immutable after Product creation. Admin and
 Manager cannot modify an existing Product's SKU.
 - SKU uses `VARCHAR(64)` and uniqueness comparison is case-insensitive.
-Specific SKU format and validation rules remain open.
+SKU format remains open beyond ASCII-only character content: no pattern such as
+`SKU-001` is required. Leading and trailing whitespace must be trimmed.
+SKU length must be from 1 through 64 characters, and comparison is
+globally case-insensitive.
+- Product Name is required, trimmed, and maximum 255 characters.
+- Description is optional, nullable, and maximum 65,535 characters.
 - An archived Product retains its SKU, and that SKU cannot be reassigned to
 another Product.
 - Each product belongs to exactly one category; a category can contain
@@ -183,11 +280,13 @@ reactivation must reject a conflict.
 - Products and Categories are Active by default.
 - Categories are archived rather than permanently deleted. Existing products
 retain their category association, and archived categories cannot be assigned to new products.
-- A product can have at most one image. Admin and Manager can upload or replace
-it. Images are optional; a product without an image can still be created, and a default placeholder image is displayed when no product image exists.
-- Optional `image_reference` stores a Storage Key or relative path. The
-proposed `VARCHAR(512)` length is not approved; image formats, size limits,
-and storage mechanics remain open.
+- A Product can have at most one image. Images are optional.
+- `image_reference` is a nullable `VARCHAR(512)` Product attribute with a
+Storage Key relative to the image storage root. Complete URLs and absolute
+filesystem paths must not be stored. `null` means no image.
+- The Product API accepts and returns `image_reference` strings but does not
+handle image uploads. Upload, storage, and deletion are deferred independent
+file-management work.
 - Each Product may have zero or more independent Product Price Records, each
 for one supported currency and containing both Selling Price and Cost Price in
 the same currency. A Product may be created without a price record and may
@@ -199,6 +298,23 @@ inventory valuation, and complete accounting/profit functionality are outside
 the MVP.
 - Selling Price and Cost Price use nonnegative `DECIMAL(12,2)` values; zero is
 allowed.
+
+### Product API lifecycle and HTTP contract
+
+- Create, Update, Archive, and Reactivate use the common `data` success wrapper.
+- Create returns `201`; Update, Archive, and Reactivate return `200`.
+- Malformed and nonexistent Product IDs both return `404 NOT_FOUND`.
+- Duplicate SKU returns `409 CONFLICT`.
+- Validation failures and unknown request fields return
+`422 VALIDATION_ERROR`.
+- Create does not require a `Location` header.
+- Archive changes lifecycle state only and is idempotent. It does not delete
+the Product, Inventory records, or historical data. It accepts an empty body
+and rejects unknown fields.
+- Reactivate is idempotent and succeeds only while the associated Category is
+Active. A reactivation conflict returns `409 CONFLICT`, leaves the Product
+Archived, and accepts an empty body. Unknown fields return
+`422 VALIDATION_ERROR`.
 
 ### Product catalogue and category rules (Questions 51–56)
 
@@ -283,6 +399,13 @@ remains undecided.
 are Active and the Product has a complete Product Price Record matching the
 Customer's default currency. A Product without a matching currency record is
 hidden. There is no fallback price or currency conversion.
+- Public Visitor Catalogue responses use the same Active Product and Active
+  Category eligibility scope, but do not require a Product Price or expose
+  Selling Price. Visitors see Product Name, Description, Category, and Image
+  Reference only. SKU, Selling Price, Cost Price, and other internal-only fields
+  remain hidden.
+- Visitor is not a database role and must not be added to RoleSeeder,
+  RoleSetRules, or RoleAbilityMap.
 - Only Admin and Manager can view or manage Cost Price; Staff, Viewer, and
 Customers cannot access it.
 
@@ -708,13 +831,15 @@ non-whitespace validation as Stock In, Stock Out, and Stock Adjustment reasons; 
 decimal arithmetic and `DECIMAL(12,2)` monetary representation.
 - Define address validation formats or limits for the confirmed required
 fields.
-- Define SKU format and validation rules; SKU is manually supplied at Product
-creation and is not generated or modifiable afterward.
+- No SKU naming pattern is approved. The confirmed ASCII-only, trimmed,
+1–64-character validation and global case-insensitive uniqueness remain in
+force. SKU is manually supplied and is not generated or modifiable afterward.
 - Define Product Image file formats, size limits, and storage approach.
 - Define technical targets and implementation details for performance,
 availability, audit retention, accessibility, and supported environments; no numerical non-functional targets are confirmed.
-- Define privacy, account recovery, and session behavior for customer
-registration and login where needed for MVP workflows.
+- Define any additional privacy/session behavior beyond approved Sanctum cookie
+authentication, and account recovery requirements where needed for MVP
+workflows.
 - Exact Checkout Idempotency fingerprint field set and response-storage schema
 remain unresolved. Exact lock ordering is also open. Canonical serialization
 followed by SHA-256, same-key replay/rejection behavior, concurrent same-key

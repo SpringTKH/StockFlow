@@ -28,18 +28,38 @@ The Task 2.7 review also uses these project-status classifications:
 **Implementation Gap**. They classify review findings and do not change the
 confirmed conceptual entities or rules.
 
-### Implementation Status Snapshot
+### Task 2.7 Implementation Status Snapshot (Historical)
 
 - The Laravel database contains a partial implementation of the catalogue;
   all 23 migrations were applied in the inspected environment.
-- Authentication, RBAC, application workflows, and application-level
-  validations are planned work and are not represented as implemented here.
-- `PRODUCT.image_reference` is a confirmed optional Product attribute but is
-  absent from the current migration and live schema. This is an
-  **Implementation Gap**; a future implementation task must add it using a new
-  migration, not rewrite an executed migration.
+- Core Sanctum session authentication is implemented. RBAC authorization,
+  application workflows, and application-level validations remain planned
+  work and are not represented as implemented here.
+- At Task 2.7, `PRODUCT.image_reference` was absent from the reviewed
+  migration and live schema. A later additive migration implemented it; see
+  [DATABASE_DESIGN.md](./DATABASE_DESIGN.md).
 - See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md) for the full review findings and
   Human Review decisions.
+
+### Week 3 implementation evidence — 2026-11-23
+
+Schema below means a migration exists, not that it was applied in every
+environment. Current API and field details are in
+[API_DOCUMENTATION.md](./API_DOCUMENTATION.md); test limits are in
+[IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
+
+| Entity | Schema / Model | Business logic and API | Authorization / visibility | Automated evidence |
+|---|---|---|---|---|
+| User | Migration and User model | Registration, session login/logout and profile | Session and current role checks; profile fields allowlisted | Registration and authentication Feature tests |
+| Role / User Role | Migrations; Role and User models, pivot relationship | Customer assignment on registration; complete role-set replacement API | Admin-only replacement, role-combination rules and Last Admin protection | Role API, service and unit tests; Day 7 process concurrency not rerun |
+| Category | Migration and Category model | Create, update, list, detail, archive/reactivate | Policy and role-specific resource fields | Category Feature/authorization tests |
+| Product | Migration and Product model | Create, update, list, detail, archive/reactivate; catalogue filtering | Policy, scope and role-specific fields | Product and catalogue Feature tests |
+| Product Price | Migration and ProductPrice model | Currency-specific GET/PUT, exact decimals and versioning | Price management and Cost Price limited to Admin/Manager; Customer currency filtering | Product Price Feature tests; Day 7 race blocked |
+| Inventory | Migration; no Inventory model | Read-only availability reader, exposed only through Customer Product list/detail; no Inventory API or stock mutation | Customer sees status, not internal stock; no full Inventory policy/API | Product availability integration tests |
+| Inventory Transaction | Migration; no InventoryTransaction model | No transaction-management logic or API | No implemented transaction API or field policy | Product integration checks preserve a fixture; no full Inventory Management tests |
+
+Other migrations, including Cart, Order, Payment and address tables, do not
+establish implemented application modules.
 
 ## 3. Entity Catalogue
 
@@ -54,13 +74,13 @@ entities or their relationships.
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
 | **User** | Confirmed | Represents both external Customers and internal system users. Owns account identity and customer-owned records. | Physical primary key is `id`; `account_country` is nullable `CHAR(2)` ISO alpha-2. Default Currency is derived using backend-controlled Country-to-Currency configuration; do not store `default_currency`. |
-| **Role** | Confirmed | Represents the supported authorization roles: Customer, Admin, Manager, Staff, and Viewer. | Physical primary key is `id`. Role reference data is seeded idempotently. Role assignment and combination validation are planned application work. |
+| **Role** | Confirmed | Represents the supported authorization roles: Customer, Admin, Manager, Staff, and Viewer. | Physical primary key is `id`. Role reference data is seeded idempotently. Role assignment and combination validation are implemented for the current API. |
 | **User Role** | Confirmed | Associates Users with Roles and supports the approved many-to-many User–Role relationship. | This is a junction entity, not a standalone business module. `user_id` and `role_id` are foreign keys and together form its composite primary key. Registration and role-combination validation are application rules, not database constraints. |
 
 **Permission is not included as an independent entity.** The confirmed
 requirements call for role-based authorization but do not require a separate
 Permission table or Role Permission junction table. Backend authorization is
-planned work and is not an implemented control in the reviewed application.
+implemented for the current APIs through role abilities and Policies.
 This catalogue does not rule out revisiting a permission data model if
 requirements change.
 
@@ -68,7 +88,7 @@ requirements change.
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **Product** | Confirmed | Represents a product in the catalogue, including its identity, SKU, description, optional image reference, category association, and active/archive lifecycle. | Physical primary key is `id`; `category_id` is an FK. SKU is required `VARCHAR(64)`, manually supplied at creation, globally unique case-insensitively, and immutable. SKU format remains open. Product owns catalogue information, not stock. Optional `image_reference` is a confirmed requirement but absent from the current migration and live schema (Implementation Gap); a future schema correction must use a new migration. Its length and storage details remain open. |
+| **Product** | Confirmed | Represents a product in the catalogue, including its identity, SKU, description, optional image reference, category association, and active/archive lifecycle. | Physical primary key is `id`; `category_id` is an FK. SKU is required `VARCHAR(64)`, manually supplied at creation, trimmed, ASCII-only, globally unique case-insensitively, and immutable. SKU format remains open beyond the approved character and length rules. Product owns catalogue information, not stock. Optional `image_reference` is implemented as nullable `VARCHAR(512)` storing a relative Storage Key; image upload and storage lifecycle management remain future work. |
 | **Category** | Confirmed | Groups Products and has its own active/archive lifecycle. | Active Category names are unique case-insensitively and accent-sensitively after trimming leading/trailing whitespace; archived names may be reused. Reactivation must reject a conflict. The generated-column plus UNIQUE-index strategy is approved. |
 | **Product Price** | Confirmed | Stores the current Selling Price and Cost Price for one Product in one supported currency. | Physical primary key is `id`; uses `product_id` and `currency_code CHAR(3)` FKs. Each Product/Currency combination with a price has exactly one current record, enforced by `UNIQUE(product_id, currency_code)`; no Price History table is required. `selling_price` and `cost_price` use nonnegative `DECIMAL(12,2)` values; zero is allowed. `price_version` starts at 1 and increments by exactly one only when Selling Price actually changes. |
 
@@ -76,7 +96,7 @@ requirements change.
 
 | Entity | Status | Responsibility | Notes |
 |---|---|---|---|
-| **Inventory** | Confirmed | Represents the current stock balance for a Product. | Physical primary key is `id`; each Product has exactly one Inventory record, intended to be created with stock zero. `current_stock` uses `INT UNSIGNED`; stock changes must be represented through Inventory Transactions. Auto-creation and nonnegative-stock enforcement are planned application work. |
+| **Inventory** | Confirmed | Represents the current stock balance for a Product. | Physical primary key is `id`; a Product has zero or one row. Product creation and availability reads do not create one. Missing or zero stock is `OUT_OF_STOCK` without hiding an eligible Product. Full stock-management logic remains future work. |
 | **Inventory Transaction** | Confirmed | Records an immutable stock movement and its audit context. | Physical primary key is `id`. Covers Stock In, Stock Out, Stock Adjustment, Sales Deduction, and Cancellation Restoration. Quantity uses `INT UNSIGNED`, is stored positive, and `movement_direction` records `IN` or `OUT`; zero adjustment is rejected. A non-NULL `idempotency_key VARCHAR(128)` is globally unique; `reason VARCHAR(500)` is nullable; `created_at DATETIME(6)` is UTC, with no `updated_at`. Reference numbers use `INV-YYYYMMDD-NNNNNN`; generation is planned work and its concurrency mechanism and daily cap remain open. |
 
 ### 3.4 Cart
@@ -113,7 +133,7 @@ requirements change.
 |---|---|---|---|
 | **Currency** | Confirmed | Independent reference entity for currencies supported by StockFlow. | `currency_code CHAR(3)` is the primary key; `currency_name` stores the human-readable name. Supported codes are MYR, SGD, and USD. Product Price and Order reference this key; Order Item stores a matching currency snapshot without a separate Currency foreign key. Currency seed data is idempotent. |
 
-Country is not a separate entity in the MVP. `USER.account_country` is stored separately from `SAVED_ADDRESS.country`, both as ISO alpha-2 codes in `CHAR(2)`, while backend-controlled configuration maps Malaysia → MYR, Singapore → SGD, and United States → USD. Whether API inputs use country names or alpha-2 codes remains undecided. Do not create a Country table or Country-to-Currency mapping table. Shipping Fee Configuration is also not a separate MVP entity; fixed fees remain backend configuration and are snapshotted into Orders.
+Country is not a separate entity in the MVP. `USER.account_country` is stored separately from `SAVED_ADDRESS.country`, both as ISO alpha-2 codes in `CHAR(2)`, while backend-controlled configuration maps Malaysia → MYR, Singapore → SGD, and United States → USD. Implemented registration accepts `MY`, `SG` or `US`; future address API input remains undecided. Do not create a Country table or Country-to-Currency mapping table. Shipping Fee Configuration is also not a separate MVP entity; fixed fees remain backend configuration and are snapshotted into Orders.
 
 ## 4. Entity and Module Ownership
 
@@ -140,7 +160,7 @@ The application workflow layer coordinates cross-module operations such as Check
 4. **Order records preserve history.** Order Item, order currency, shipping fee, and delivery address information must remain historically stable after the source Product, price, account country, or Saved Address changes. All monetary values use `DECIMAL(12,2)` and exact decimal arithmetic; no `FLOAT` or `DOUBLE`.
 5. **Payment Attempt is not Order.** Multiple attempts may exist for one Order; attempt history must not be collapsed into a single mutable payment-attempt record. Payment Simulation owns individual attempts and statuses, while Order Management owns aggregate Order Payment Status.
 6. **Saved Address and Order Address Snapshot are different entities.** One is reusable customer data; the other is immutable historical order data.
-7. **Authorization is not represented by an assumed Permission table.** Backend enforcement of the confirmed role rules and module boundaries is planned application work, not an existing control.
+7. **Authorization is not represented by an assumed Permission table.** Backend role and field controls exist for implemented APIs; future-module controls are not implied.
 8. **Reference data does not automatically imply a management interface.** Currency may be populated through controlled seed/reference data. A dedicated administration screen is not part of this entity decision.
 9. **Quantities are whole numbers.** Inventory, Cart Item, Order Item, and Inventory Transaction quantities use `INT UNSIGNED`; fractional quantities are unsupported. Stock must not become negative. Stock Adjustment input may be positive or negative, while the stored transaction quantity is positive and direction is `IN` or `OUT`; zero adjustment is rejected.
 10. **Approved uniqueness strategies are distinguished from logical rules.** Active Category names use a generated nullable value and UNIQUE index with case-insensitive, accent-sensitive comparison after trimming; Active Cart per User and Default Saved Address per User use their respective generated nullable values and UNIQUE indexes; Pending Payment Attempt uniqueness uses the approved generated `pending_order_id` and UNIQUE index (M-09).
@@ -168,15 +188,15 @@ The following decisions were reviewed and accepted for this step:
 - **Shipping Fee Configuration** is deferred as an independent entity for the MVP. Backend configuration supplies the fixed fee, while Order preserves the charged amount and currency.
 - The fixed shipping fees are Malaysia: MYR 0.00; Singapore: SGD 5.00; United States: USD 10.00. The fee is charged once per Order and is snapshotted at Order creation.
 - No standalone Permission or Role Permission entity is added at this stage.
-- Product and Inventory have a mandatory one-to-one relationship. Approved physical decisions include `BIGINT UNSIGNED AUTO_INCREMENT` identifiers, country/currency key representations, selected generated-column uniqueness strategies, the Order Item SKU snapshot, idempotency storage, and payment attempt fields. These decisions are documented here and in the ERD. A partial set of migrations is implemented; see the status snapshot above.
+- Product has zero or one Inventory row under the Day 6 availability contract. Approved physical decisions include `BIGINT UNSIGNED AUTO_INCREMENT` identifiers, country/currency key representations, selected generated-column uniqueness strategies, the Order Item SKU snapshot, idempotency storage, and payment attempt fields. These decisions are documented here and in the ERD. A migration does not imply a complete module.
 
 ## 8. Open Items Carried Forward
 
 These matters remain for later design work:
 
-- Remaining unapproved field lengths and validation details; identifiers use the approved `BIGINT UNSIGNED AUTO_INCREMENT` convention and approved key lengths are documented in the relevant entity notes.
+- Product Name, Description, SKU, and `image_reference` field lengths and validation requirements have been approved and are documented in the relevant entity and database documents. Other entity fields may still have unapproved length or validation details.
 - Cart quantity upper bounds and inventory-cost historical representation.
-- SKU format/validation rules and Product Image storage, format, size, and validation rules.
+- No SKU naming pattern is approved beyond the confirmed ASCII, length, trimming, uniqueness, and immutability rules. Product Image upload, storage, and deletion remain future work; the Storage Key format is approved as a relative key under the image storage root. File restrictions remain open.
 - Checkout Idempotency exact canonical field set and response-storage schema; lock ordering and related concurrency details; retention is permanent for the MVP.
 
 ## 9. Source Documents

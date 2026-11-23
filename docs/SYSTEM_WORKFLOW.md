@@ -3,7 +3,27 @@
 **Status:** Approved conceptual business workflows
 **Scope:** Business steps and ownership; this document does not select Laravel, database, locking, transaction, scheduler, or messaging implementations.
 
-Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module ownership is described in [MODULE_BREAKDOWN.md](./MODULE_BREAKDOWN.md). Approved transaction boundaries and schema decisions are reflected in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); detailed lock ordering remains open under the Task 2.7 Human Review Decision Register. These workflows describe intended behavior, not implemented application code.
+Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module ownership is described in [MODULE_BREAKDOWN.md](./MODULE_BREAKDOWN.md). Approved transaction boundaries and schema decisions are reflected in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). The sections below describe intended workflows; only the backend subset identified here is implemented.
+
+## Current backend workflows — Week 3
+
+- Registration assigns Customer and maps `MY`, `SG`, `US` to `MYR`, `SGD`,
+  `USD`; login establishes a session, and logout invalidates it. Protected
+  requests enforce current roles on the backend.
+- Admin replaces complete role sets; Category and Product mutations require
+  Admin or Manager. Their independent archive/reactivation does not delete
+  associated Product or Inventory data.
+- Admin or Manager creates/updates a Product/Currency price. Version starts at
+  1 and increases only for an actual Selling Price change; the update is
+  transactional and locks the existing row.
+- Visitors see active Product/Category data without price, SKU or availability.
+  Customers see only active Products in active Categories with a matching
+  account-currency price, plus read-only availability. Missing or zero stock
+  yields `OUT_OF_STOCK` without hiding the Product or creating Inventory.
+
+The remaining Cart, Checkout, payment, Order, stock-mutation and frontend
+workflows below are design proposals or approved requirements, not implemented
+workflows. Browser-level session and API integration is unverified.
 
 ## 1. Customer Registration and Login
 
@@ -12,20 +32,19 @@ Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module owne
 - **Main steps:** A prospective Customer registers; registration assigns Customer rather than accepting a client-selected internal role. A user submits credentials to authenticate. Protected operations then use the authenticated actor's role and ownership context.
 - **Responsible modules:** Identity & Access; Laravel API Boundary for backend enforcement.
 - **State changes:** New Customer identity, role assignment, and account-country/default-currency context on registration; authentication context on login.
-- **Rules and invariants:** Customers must authenticate before ordering. Internal roles are not selected during Customer registration. Admin + Manager is allowed; Staff + Viewer is prohibited; Customer cannot combine with an internal role; other combinations are unspecified.
+- **Rules and invariants:** Customers must authenticate before ordering. Internal roles are not selected during Customer registration. Authentication uses Sanctum cookie-based SPA sessions. Existing sessions remain valid after role changes, but subsequent requests must use current database role assignments. Admin + Manager is allowed; Staff + Viewer is prohibited; Customer cannot combine with an internal role; other combinations are unspecified.
 - **Failure/rejection:** Invalid credentials are rejected. Registration must not grant internal privileges. Protected operations without valid authentication are rejected.
-- **Unresolved:** Authentication mechanism, token/session lifecycle, effects of role changes on existing sessions, password recovery, email verification, privacy/session behavior, and complete internal account administration. Specific login response behavior in System Design is draft.
+- **Unresolved:** Login rate-limit values, password recovery, email verification, additional privacy/session behavior, and complete internal account administration.
 
 ## 2. Product Browsing
 
-- **Actors:** Customer; Admin, Manager, Staff, Viewer.
-- **Preconditions:** Customer catalogue browsing is a confirmed capability, including for zero-stock active products. Whether unauthenticated users may browse the catalogue is an Open Question; internal views require the applicable authenticated role.
+- **Actors:** Visitor (unauthenticated); Customer (registered and authenticated); Admin, Manager, Staff, Viewer.
+- **Preconditions:** Unauthenticated Visitors may browse the public Product List and Details without registration or login. Visitors may see only Active Products belonging to Active Categories. Customer catalogue browsing is also confirmed, including for zero-stock active products. Visitor and Customer public reads do not grant Cart, Checkout, or Order permissions; Cart and Checkout require authenticated Customer identity, and Customer order access remains Own Only. Internal views require the applicable authenticated role.
 - **Main steps:** Product & Category provides role-appropriate catalogue/product information. Availability may be composed from Inventory information without transferring stock ownership to Product.
 - **Responsible modules:** Product & Category owns catalogue data and filtering; Inventory owns availability; Identity & Access supplies role and Customer country/currency context.
 - **State changes:** None for browse operations.
-- **Rules and invariants:** Customers see active products in active categories with a complete price record for their Account Country-derived default currency. No fallback price or conversion is used. Active zero-stock products remain visible as Out of Stock. Customer responses do not expose SKU, Cost Price, or other-currency price records. Admin/Manager may see all supported currency records and Cost Price; Staff/Viewer can view Selling Price but never Cost Price, subject to API authorization.
-- **Failure/rejection:** Archived/ineligible products are excluded from the Customer purchasable catalogue. Missing matching currency price means no Customer catalogue entry.
-- **Unresolved:** Whether unauthenticated users may browse the catalogue; Staff/Viewer SKU visibility and exact product-field visibility beyond confirmed rules. Catalogue composition mechanism is not selected.
+- **Rules and invariants:** Visitor and Customer catalogue reads are restricted to Active Products belonging to Active Categories. Both audiences may view Product Name, Description, Category, and Image Reference. The public field table is: SKU Hidden for both Visitor and Customer; Selling Price Hidden for Visitor and Account-Country-derived currency only for Customer; Cost Price Hidden for both. Visitors do not see any currency price. Customer catalogue entries require a complete matching Product Price record for the Account Country-derived default currency. Customer responses do not expose SKU, Cost Price, or other-currency price records. No default currency, geolocation currency selection, or conversion is used for Visitors. Active zero-stock products remain visible to Customers as Out of Stock. Admin and Manager may view all internal Product fields except the public-only restrictions do not apply; Staff and Viewer may view Name, Description, Category, Image Reference, SKU, and Selling Price, but not Cost Price. Admin, Manager, Staff, and Viewer may view Archived Products. Visitor is not a database role.
+- **Failure/rejection:** Archived/ineligible Products are excluded from both Visitor and Customer public catalogue views. Missing matching currency price means no Customer catalogue entry. It does not hide a Visitor entry or create a fallback Visitor price.
 
 ## 3. Cart Management
 
@@ -173,11 +192,9 @@ command mechanism and cadence remain open.
 ### Medium priority
 
 1. Checkout Idempotency fingerprint field set and response-storage schema.
-2. Effects of role changes on existing authenticated sessions.
-3. Staff/Viewer SKU visibility.
-4. Shared-database module ownership enforcement.
-5. Lock ordering and related concurrency details for inventory-sensitive workflows.
+2. Shared-database module ownership enforcement.
+3. Lock ordering and related concurrency details for inventory-sensitive workflows.
 
 ### Other open or deferred questions
 
-Authentication/session and account recovery behavior; cart quantity limits; product/address validation details; money presentation/serialization; SKU rules; image storage; additional inventory transaction fields; performance, availability, audit retention, accessibility, and supported environments; and additional internal delivery workflow details remain as described in [REQUIREMENTS.md](./REQUIREMENTS.md) and [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md). Reporting and real payment/courier integrations remain deferred unless separately approved.
+Authentication/session and account recovery behavior; cart quantity limits; additional product/address validation details; money presentation/serialization; SKU format beyond the approved rules; image storage; additional inventory transaction fields; performance, availability, audit retention, accessibility, and supported environments; and additional internal delivery workflow details remain as described in [REQUIREMENTS.md](./REQUIREMENTS.md) and [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md). Reporting and real payment/courier integrations remain deferred unless separately approved.

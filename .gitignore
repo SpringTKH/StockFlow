@@ -15,6 +15,11 @@
 .vscode/
 .idea/
 
+# Local development artifacts
+/database-backups/
+/backend/migration-lab/
+/backend/test_*.php
+
 # OS
 .DS_Store
 Thumbs.db

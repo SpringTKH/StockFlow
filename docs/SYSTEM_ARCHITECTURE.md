@@ -33,20 +33,27 @@ The architecture is appropriate to the MVP's small-business scale and a relative
 The shared database is an architectural baseline, not permission for modules to modify one another's owned data. Exact persistence conventions and enforcement remain to be designed.
 
 **Implementation status:** Laravel 13.42, PHP 8.4, and MySQL 8.4 are present
-in the reviewed environment. The backend currently contains Laravel web/Vite
-scaffolding and a partial schema; the React application and business modules
-are future work. Removing the Blade, Vite, and Tailwind scaffolding is planned,
-not part of the current implementation.
+in the reviewed environment. The backend implements session authentication,
+registration, role assignment, Category, Product, Product Price, Customer
+catalogue and read-only Inventory availability. Other business modules remain
+future work despite their database structures. Laravel web/Vite scaffolding
+also remains; removing it is not part of this closeout.
+
+The approved React, TypeScript and Vite frontend has not kept pace with the
+original Week 3 parallel-development plan. Authentication, Category, Product,
+Pricing and Customer catalogue UI and browser-level API integration remain
+deferred. Week 4 is a proposed frontend phase subject to planning review, not
+completed integration.
 
 ## 3. High-Level Architecture
 
 ### 3.1 Conceptual Layers
 
 1. **React Presentation Layer** — Presents customer and internal workflows. It requests operations and displays results; it is not authoritative for permissions, prices, stock, payment deadlines, or business state.
-2. **Laravel API Boundary** — Handles request-level concerns: establishes actor context, performs authentication and authorization, validates requests, and handles responses. It does not own business rules assigned to Business Modules. For example, Order Management owns cancellation eligibility, Inventory owns stock restoration rules, and the Application Workflow Layer coordinates cross-module cancellation or Checkout. Specific Laravel middleware, Policy, Gate, authentication, and API implementation choices are not finalized here.
+2. **Laravel API Boundary** — Handles request-level concerns: establishes actor context, performs authentication and authorization, validates requests, and handles responses. It does not own business rules assigned to Business Modules. For example, Order Management owns cancellation eligibility, Inventory owns stock restoration rules, and the Application Workflow Layer coordinates cross-module cancellation or Checkout. Sanctum cookie-based SPA authentication, Policies, Gates and `can` middleware are implemented for the current API; authorization for future modules is not implied.
 3. **Application Workflow Layer** — Coordinates use cases that cross module boundaries, including Checkout. It orchestrates owner-controlled operations without becoming a data-owning module or relocating domain rules.
 4. **Business Modules** — Own distinct business data and rules. Each module controls changes to its own state and exposes only the information or operations needed by other parts of the application.
-5. **Persistence Layer** — The shared planned MySQL database stores application data. Logical ownership boundaries remain in force even though the conceptual architecture uses one database.
+5. **Persistence Layer** — The shared MySQL database stores application data. Migrations exist for current and future modules; table existence alone does not establish a working module. Logical ownership boundaries remain in force.
 
 ```mermaid
 flowchart TD
@@ -104,26 +111,60 @@ nothing MySQL transaction boundaries. Payment Success uses the approved
 two-phase persistence and recovery process; expiry arbitrates success safely,
 updates remaining attempts, and restores each Sales Deduction at most once.
 The detailed lock ordering and related concurrency choices are not settled by
-this baseline and remain open. Scheduler commands are planned work; their
-clock source, precision, batch size, and lock-contention behavior remain open.
+this baseline and remain open for workflows other than Role Assignment. Role
+Assignment uses the approved Admin Role Row Mutex protocol described below.
+Scheduler commands are planned work; their clock source, precision, batch
+size, and lock-contention behavior remain open.
+
+### Approved Role Assignment Concurrency Design
+
+The canonical Admin Role row is the approved mutex for Role Assignment and
+Last Admin Protection. Acquire it inside the role-replacement transaction
+before authoritative role-state reads, then lock affected User rows in
+ascending ID order and pivot rows. Re-read actor authorization and effective
+Admin state after locking. Only Users with valid, approved role combinations
+that grant Admin count toward Last Admin Protection. A missing canonical
+Admin Role row fails closed.
+
+All production paths that can change effective Admin membership, including
+the separate TD-11 First Admin provisioning command, must follow this mutex
+protocol. Same-User replacements serialize, with Last Successful Write Wins.
+Any Laravel transaction retry repeats the entire transaction callback. This
+application-level protocol does not protect against writes that bypass it.
+
+### Approved authorization architecture
+
+The Laravel authorization architecture is recorded in
+[SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) Section 5.1. It uses explicit grants
+from a code-defined Role-to-Ability Map with Union semantics, while resource
+ownership, query scoping, and field visibility remain independent constraints.
+This decision does not approve unspecified abilities or complete the
+Role-to-Ability Map.
 
 ### Medium priority
 
 1. Define Checkout Idempotency response storage and other schema details. The confirmed lifecycle principles are in [REQUIREMENTS.md](./REQUIREMENTS.md); they do not approve response or status columns.
-2. Decide how role changes affect already-authenticated sessions.
-3. Confirm Staff and Viewer SKU visibility; Cost Price restrictions are confirmed.
-4. Define how shared-database code conventions will uphold logical module ownership without unnecessary abstraction.
-5. **Open question:** May unauthenticated users browse the product catalogue?
-6. **Open question / deferred scope:** What internal account provisioning and lifecycle administration, if any, is needed beyond the currently confirmed MVP requirements?
-7. **Open question:** Beyond the confirmed rules that Admin + Manager is permitted, Staff + Viewer is prohibited, and Customer cannot be combined with internal roles, which other role combinations, if any, are permitted?
+2. Staff and Viewer may view SKU under approved TD-10; they must not view Cost
+Price. Customers must not view SKU or Cost Price.
+3. Define how shared-database code conventions will uphold logical module ownership without unnecessary abstraction.
+4. **Open question / deferred scope:** What internal account provisioning and lifecycle administration, if any, is needed beyond the currently confirmed MVP requirements?
+5. Other multi-role combinations remain unapproved and are rejected until
+explicitly approved. Admin + Manager is allowed; Staff + Viewer and Customer
+with any internal role are prohibited.
 
 ### Other relevant open questions
 
-- Authentication/session mechanism (including Sanctum, JWT, or another approach), token lifecycle, account recovery, email verification, and privacy/session behavior are not finalized. Password recovery and account lifecycle administration are outside the currently specified MVP scope unless separately approved.
-- First Admin creation remains undecided. Internal account provisioning is planned future work.
-- Lock ordering and related concurrency details, payment-attempt/success-marker handling on cancelled orders, time source and precision, expiry batch size, and lock contention remain open.
-- Payment failure reason sanitization, production log redaction/encryption policy, rate-limit values, and the retention or removal of the temporary validation endpoint remain open.
-- Backend authorization and field-level controls are planned implementation work, not present controls.
+- Account recovery, email verification, and additional privacy/session behavior are not finalized. Sanctum cookie-based SPA authentication is approved; password recovery and account lifecycle administration are outside the currently specified MVP scope unless separately approved.
+- First Admin provisioning uses a separate controlled Artisan Command; the
+command remains planned work. This does not approve public registration or
+the Role Assignment API as a bootstrap path. It must use the approved Admin
+Role Row Mutex; detailed repeat/concurrency behavior remains deferred to
+the First Admin provisioning task.
+- Lock ordering for other workflows, payment-attempt/success-marker handling
+on cancelled orders, time source and precision, expiry batch size, and
+lock contention remain open.
+- Payment failure reason sanitization, production log redaction/encryption policy, and rate-limit values remain open. The temporary validation endpoint was removed; see Section 13 of the [remediation review](./WEEK_3_Day_7_Remediation_Review.md).
+- Backend authorization and field-level controls exist for implemented APIs; future-module controls remain unimplemented.
 - MySQL configuration, remaining unapproved field lengths, money presentation/serialization, and other unspecified schema details remain undecided. Approved identifiers use `BIGINT UNSIGNED AUTO_INCREMENT`; approved money uses `DECIMAL(12,2)` with exact decimal arithmetic, and stock/quantity use `INT UNSIGNED`.
 - SKU format/validation; address format limits; Product image format, size, and storage; and additional inventory transaction detail remain open. Inventory Reference Number format and uniqueness are confirmed.
 - Performance, availability, audit-retention, accessibility, and supported-environment targets are not specified.
@@ -133,9 +174,9 @@ clock source, precision, batch size, and lock-contention behavior remain open.
 
 - **Confirmed business requirements:** Defined in [REQUIREMENTS.md](./REQUIREMENTS.md), including role-based operations, ownership, price confirmation, inventory safeguards, Order lifecycle, payment window, and restoration invariants.
 - **Approved conceptual architecture:** Modular Monolith, module ownership boundaries, shared planned database, and Checkout as an application-level workflow.
-- **Approved technical design decisions:** Approved schema strategies and high-level transaction boundaries recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md), subject to the Task 2.7 decisions. These are design decisions, not claims that all application rules are implemented.
-- **Implementation status:** The database migrations are applied in the reviewed environment, but the schema and business implementation are partial. Authentication, RBAC, workflows, payment handling, and scheduler commands are planned work; see [WEEK2_REVIEW.md](./WEEK2_REVIEW.md).
-- **Remaining draft details:** Checkout response-storage schema, exact request field set for canonical fingerprints, lock ordering, unspecified input validation, and other expressly open items remain questions; they are not approved by implication.
+- **Approved technical design decisions:** Approved schema strategies, transaction boundaries, API error envelope and request-field rules, deterministic role-list ordering, and the Role Assignment mutex protocol recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md). These are design decisions, not claims that all application rules are implemented.
+- **Implementation status:** The Week 2 review is a historical snapshot. Authentication, implemented-resource RBAC and the current catalogue workflows now exist; payment handling, Checkout, full Inventory Management and scheduler commands remain planned. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
+- **Remaining draft details:** Checkout response-storage schema, exact request field set for canonical fingerprints, lock ordering outside Role Assignment, unspecified input validation, and other expressly open items remain questions; they are not approved by implication.
 - **Recommendations:** Detailed tests for concurrent and duplicate operations, narrow owner-controlled module interfaces, and explicit consistency contracts are recommendations supporting confirmed invariants.
 - **Deferred scope:** Reporting, distributed services, real payment processing, courier integration, exchange-rate conversion, and unconfirmed account lifecycle workflows.
 
