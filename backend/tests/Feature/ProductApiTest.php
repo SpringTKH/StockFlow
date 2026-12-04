@@ -1,11 +1,13 @@
 <?php
 
+use App\Http\Resources\ProductResource;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -112,6 +114,30 @@ function withProductSkuMigrationProbe(bool $legacyIndex, Closure $test): void
     }
 }
 
+test('Product resource serializes BIGINT ids as exact decimal strings', function () {
+    $expectedId = '9007199254740993';
+    $category = new Category;
+    $category->setRawAttributes([
+        'id' => 1,
+        'name' => 'Product API Test Category',
+    ], true);
+    $product = new Product;
+    $product->setRawAttributes([
+        'id' => 9007199254740993,
+        'name' => 'Large ID Product',
+        'description' => null,
+        'image_reference' => null,
+    ], true);
+    $product->setRelation('category', $category);
+    $product->setRelation('prices', collect());
+
+    $data = (new ProductResource($product))->toArray(Request::create('/api/products', 'GET'));
+
+    expect($data['id'])->toBe($expectedId)
+        ->and(json_encode($data, JSON_THROW_ON_ERROR))
+        ->toContain('"id":"9007199254740993"');
+});
+
 test('visitors and customers only see eligible active catalogue products', function () {
     $activeCategory = createProductTestCategory(true);
     $archivedCategory = createProductTestCategory(false);
@@ -121,11 +147,11 @@ test('visitors and customers only see eligible active catalogue products', funct
 
     $visitor = $this->getJson('/api/products')->assertOk();
     $visitorItems = collect($visitor->json('data'));
-    expect($visitorItems->pluck('id')->all())->toContain($visibleId)
-        ->and($visitorItems->pluck('id')->all())->not->toContain($archivedProductId)
-        ->and($visitorItems->pluck('id')->all())->not->toContain($archivedCategoryProductId);
+    expect($visitorItems->pluck('id')->all())->toContain((string) $visibleId)
+        ->and($visitorItems->pluck('id')->all())->not->toContain((string) $archivedProductId)
+        ->and($visitorItems->pluck('id')->all())->not->toContain((string) $archivedCategoryProductId);
 
-    $visitorItem = $visitorItems->firstWhere('id', $visibleId);
+    $visitorItem = $visitorItems->firstWhere('id', (string) $visibleId);
     expect(array_keys($visitorItem))->toBe(['id', 'name', 'description', 'category', 'image_reference'])
         ->and($visitorItem)->not->toHaveKey('sku')
         ->and($visitorItem)->not->toHaveKey('selling_prices')
@@ -153,7 +179,7 @@ test('visitors and customers only see eligible active catalogue products', funct
     $customerResponse = $this->actingAs($customer, 'web')
         ->getJson('/api/products')
         ->assertOk();
-    $customerItem = collect($customerResponse->json('data'))->firstWhere('id', $visibleId);
+    $customerItem = collect($customerResponse->json('data'))->firstWhere('id', (string) $visibleId);
     expect($customerItem['selling_price']['currency_code'])->toBe('MYR')
         ->and($customerItem['selling_price']['selling_price'])->toBe('12.50')
         ->and(array_keys($customerItem['selling_price']))->toBe(['currency_code', 'selling_price', 'price_version'])
@@ -180,7 +206,7 @@ test('customer without a matching country price does not see the product', funct
     $this->actingAs($customer, 'web')
         ->getJson('/api/products')
         ->assertOk()
-        ->assertJsonMissing(['id' => $productId]);
+        ->assertJsonMissing(['id' => (string) $productId]);
 });
 
 test('internal roles see lifecycle states and approved field allowlists', function (string $roleName) {
@@ -200,10 +226,10 @@ test('internal roles see lifecycle states and approved field allowlists', functi
         ->getJson('/api/products')
         ->assertOk();
     $items = collect($response->json('data'));
-    expect($items->pluck('id')->all())->toContain($activeId)
-        ->and($items->pluck('id')->all())->toContain($archivedId);
+    expect($items->pluck('id')->all())->toContain((string) $activeId)
+        ->and($items->pluck('id')->all())->toContain((string) $archivedId);
 
-    $item = $items->firstWhere('id', $activeId);
+    $item = $items->firstWhere('id', (string) $activeId);
     expect($item)->toHaveKeys(['sku', 'selling_prices', 'is_active'])
         ->and($item)->not->toHaveKey('cost_price');
     if (in_array($roleName, ['Admin', 'Manager'], true)) {
@@ -436,7 +462,7 @@ test('customer catalogue and price endpoints use only the Account Country curren
 
     $customer = createProductTestUser('Customer', $country);
     $listItem = collect($this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data'))
-        ->firstWhere('id', $productId);
+        ->firstWhere('id', (string) $productId);
     $expectedSellingPrice = [
         'MYR' => '100.00',
         'SGD' => '80.00',
@@ -487,7 +513,7 @@ test('category archive and reactivation change the customer catalogue without ch
     $manager = createProductTestUser('Manager');
 
     $initial = $this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data');
-    expect(collect($initial)->pluck('id')->all())->toContain($activeId)->not->toContain($archivedId);
+    expect(collect($initial)->pluck('id')->all())->toContain((string) $activeId)->not->toContain((string) $archivedId);
     $this->getJson("/api/categories/{$category->getKey()}")->assertOk();
     $initialCategories = $this->getJson('/api/categories')->assertOk()->json('data');
     expect(collect($initialCategories)->pluck('id')->all())->toContain($category->getKey());
@@ -499,7 +525,7 @@ test('category archive and reactivation change the customer catalogue without ch
     $this->getJson("/api/products/{$activeId}")->assertOk()->assertJsonPath('data.is_active', true);
 
     $hidden = $this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data');
-    expect(collect($hidden)->pluck('id')->all())->not->toContain($activeId, $archivedId);
+    expect(collect($hidden)->pluck('id')->all())->not->toContain((string) $activeId, (string) $archivedId);
     $hiddenCategories = $this->getJson('/api/categories')->assertOk()->json('data');
     expect(collect($hiddenCategories)->pluck('id')->all())->not->toContain($category->getKey());
     $this->getJson("/api/categories/{$category->getKey()}")->assertNotFound();
@@ -512,10 +538,10 @@ test('category archive and reactivation change the customer catalogue without ch
         ->assertOk()->assertJsonPath('data.is_active', true);
     $this->assertDatabaseHas('categories', ['id' => $category->getKey(), 'is_active' => 1]);
     $visible = $this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data');
-    $item = collect($visible)->firstWhere('id', $activeId);
+    $item = collect($visible)->firstWhere('id', (string) $activeId);
     $visibleCategories = $this->getJson('/api/categories')->assertOk()->json('data');
     expect(collect($visibleCategories)->pluck('id')->all())->toContain($category->getKey());
-    expect(collect($visible)->pluck('id')->all())->toContain($activeId)->not->toContain($archivedId)
+    expect(collect($visible)->pluck('id')->all())->toContain((string) $activeId)->not->toContain((string) $archivedId)
         ->and($item['selling_price'])->toBe([
             'currency_code' => 'MYR', 'selling_price' => '10.00', 'price_version' => 1,
         ])
@@ -562,7 +588,7 @@ test('product archive hides the customer catalogue item but preserves sku invent
     ])->assertConflict()->assertJsonPath('error.code', 'CONFLICT');
 
     $list = $this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data');
-    expect(collect($list)->pluck('id')->all())->not->toContain($id);
+    expect(collect($list)->pluck('id')->all())->not->toContain((string) $id);
     $this->getJson("/api/products/{$id}")->assertNotFound();
     $this->assertDatabaseHas('products', ['id' => $id, 'sku' => $sku, 'is_active' => 0]);
     expect(DB::table('inventories')->where('id', $inventoryId)->first())->toEqual($inventoryBefore)
@@ -611,7 +637,7 @@ test('manager price update is visible to customer without internal price fields'
 
     $customer = createProductTestUser('Customer', 'MY');
     $list = $this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data');
-    $item = collect($list)->firstWhere('id', $id);
+    $item = collect($list)->firstWhere('id', (string) $id);
     $details = $this->getJson("/api/products/{$id}")->assertOk()->json('data');
     $prices = $this->getJson("/api/products/{$id}/prices")->assertOk()->json('data');
     $expectedPrice = ['currency_code' => 'MYR', 'selling_price' => '12.00', 'price_version' => 2];
@@ -645,10 +671,10 @@ test('customer catalogue list and direct details enforce the same active and pri
     $listedIds = collect($this->actingAs($customer, 'web')->getJson('/api/products')->assertOk()->json('data'))
         ->pluck('id')
         ->all();
-    expect($listedIds)->toContain($eligibleId)
-        ->and($listedIds)->not->toContain($archivedProductId)
-        ->and($listedIds)->not->toContain($archivedCategoryProductId)
-        ->and($listedIds)->not->toContain($unpricedId);
+    expect($listedIds)->toContain((string) $eligibleId)
+        ->and($listedIds)->not->toContain((string) $archivedProductId)
+        ->and($listedIds)->not->toContain((string) $archivedCategoryProductId)
+        ->and($listedIds)->not->toContain((string) $unpricedId);
 
     $this->getJson("/api/products/{$eligibleId}")->assertOk();
     foreach ([$archivedProductId, $archivedCategoryProductId, $unpricedId] as $ineligibleId) {
@@ -1420,7 +1446,7 @@ test('product price get applies role and customer currency visibility', function
     }
 
     $product = collect($this->getJson('/api/products')->assertOk()->json('data'))
-        ->firstWhere('id', $id);
+        ->firstWhere('id', (string) $id);
     if ($role === 'Customer') {
         expect($product['selling_price']['currency_code'])->toBe('MYR');
     } else {

@@ -166,6 +166,46 @@ test('users with invalid role sets receive only visitor-visible Category reads',
         ->and($archivedCategory->fresh()->is_active)->toBeFalse();
 });
 
+test('authenticated users without roles receive Visitor reads and 403 for Category writes', function () {
+    $activeCategory = createCategoryApiTestCategory(true, 'Empty-role-visible');
+    $archivedCategory = createCategoryApiTestCategory(false, 'Empty-role-hidden');
+    $user = createCategoryApiTestUser([]);
+    $requestedName = 'Forbidden empty-role Category '.Str::uuid();
+
+    $list = $this->actingAs($user, 'web')
+        ->getJson('/api/categories')
+        ->assertOk();
+
+    expect(findCategoryApiItem($list->json('data'), $activeCategory->getKey()))
+        ->toBe(['id' => $activeCategory->getKey(), 'name' => 'Empty-role-visible'])
+        ->and(findCategoryApiItem($list->json('data'), $archivedCategory->getKey()))
+        ->toBeNull();
+
+    $this->actingAs($user, 'web')
+        ->getJson("/api/categories/{$activeCategory->getKey()}")
+        ->assertExactJson([
+            'data' => [
+                'id' => $activeCategory->getKey(),
+                'name' => 'Empty-role-visible',
+            ],
+        ]);
+    $this->actingAs($user, 'web')
+        ->getJson("/api/categories/{$archivedCategory->getKey()}")
+        ->assertNotFound();
+    $this->actingAs($user, 'web')
+        ->postJson('/api/categories', ['name' => $requestedName])
+        ->assertForbidden()
+        ->assertExactJson([
+            'error' => [
+                'code' => 'FORBIDDEN',
+                'message' => 'Forbidden.',
+            ],
+        ]);
+
+    expect($user->fresh()->roles()->exists())->toBeFalse()
+        ->and(Category::query()->where('name', $requestedName)->exists())->toBeFalse();
+});
+
 test('internal roles see archived Categories and receive only internal fields', function (string $roleName) {
     $activeCategory = createCategoryApiTestCategory(true, 'Internal-active');
     $archivedCategory = createCategoryApiTestCategory(false, 'Internal-archived');

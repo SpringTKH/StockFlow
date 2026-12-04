@@ -1,8 +1,9 @@
 # StockFlow Backend API
 
-**Status:** Implemented Week 3 API, reviewed 2026-11-23. This describes the
-current Laravel routes and resources, not the unimplemented React client.
-See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for verification
+**Status:** Implemented Laravel API, reviewed 2026-12-03. This describes the
+current Backend routes and resources and their React Frontend client contract.
+See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) and
+[WEEK_4_REVIEW.md](./WEEK_4_REVIEW.md) for implementation and verification
 limits. The removed validation diagnostic route is not an active API.
 
 ## Conventions and authentication
@@ -11,8 +12,13 @@ Business routes use `/api`. Requests expecting JSON should send
 `Accept: application/json`. The backend uses Sanctum stateful cookie/session
 authentication for protected routes; the SPA CSRF-cookie endpoint is
 `GET /sanctum/csrf-cookie`. The intended browser must obtain and use its CSRF
-cookie and credentials correctly. Actual browser CORS, CSRF, cookie/session
-and frontend integration have not been verified.
+cookie and credentials correctly. CSRF-cookie initialization and XSRF/Laravel
+session-cookie handling, successful login, authenticated and unauthenticated
+`/api/me`, refresh persistence, and logout invalidation were Manually Verified
+(Developer-confirmed); no automated logs or separate report are available.
+Public cross-origin reads and preflight have been observed, but broad
+authenticated browser CORS and role-specific session integration have not
+been fully verified.
 
 Protected operations require an authenticated session and backend authorization.
 An invalid or empty role set receives Visitor-equivalent public reads, not
@@ -115,8 +121,10 @@ requests accept no body fields; Product reactivation under an archived Category
 returns 409. Product creation does not create Inventory.
 
 Common Product fields are `id`, `name`, `description`, `category` (`id`,
-`name`), and `image_reference`. Visitors and invalid/empty-role users see only
-active Products in active Categories, without SKU, prices or availability.
+`name`), and `image_reference`. Product `id` is a decimal string so the full
+unsigned BIGINT identifier is preserved by JavaScript clients; the nested
+`category.id` remains a JSON number. Visitors and invalid/empty-role users see
+only active Products in active Categories, without SKU, prices or availability.
 Customers additionally require a matching country-currency Price and receive
 `selling_price` (`currency_code`, `selling_price`, `price_version`) and
 `availability_status` (`IN_STOCK` or `OUT_OF_STOCK`). No SKU, Cost Price or

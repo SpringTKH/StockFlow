@@ -187,16 +187,18 @@ test('authenticated user can retrieve a safe profile with current roles', functi
         ->assertJsonMissingPath('data.session_id');
 });
 
-test('unauthenticated requests cannot retrieve the current user', function () {
-    $this->getJson('/api/me')
+test('unauthenticated requests cannot retrieve the current user', function (string $accept) {
+    $this->get('/api/me', ['Accept' => $accept])
         ->assertUnauthorized()
+        ->assertHeader('Content-Type', 'application/json')
+        ->assertHeaderMissing('Location')
         ->assertExactJson([
             'error' => [
                 'code' => 'UNAUTHENTICATED',
                 'message' => 'Authentication required.',
             ],
         ]);
-});
+})->with(['application/json', 'text/html']);
 
 test('current user roles are reloaded from the database for the existing session', function () {
 

@@ -39,11 +39,23 @@ catalogue and read-only Inventory availability. Other business modules remain
 future work despite their database structures. Laravel web/Vite scaffolding
 also remains; removing it is not part of this closeout.
 
-The approved React, TypeScript and Vite frontend has not kept pace with the
-original Week 3 parallel-development plan. Authentication, Category, Product,
-Pricing and Customer catalogue UI and browser-level API integration remain
-deferred. Week 4 is a proposed frontend phase subject to planning review, not
-completed integration.
+The React, TypeScript and Vite frontend is implemented for authentication,
+Category management, Product list/detail and management, Product Pricing, and
+the Customer catalogue. Its shared API client integrates these screens with
+the current Laravel API. Product resource IDs are serialized as decimal
+strings to preserve the approved unsigned BIGINT identifiers and match the
+Frontend `ProductId` type.
+
+Week 4 focused Backend and Frontend regression tests passed for the reviewed
+Category, Product, Pricing, Catalogue, authentication, and authorization
+surfaces. Live browser evidence remains partial: Visitor and Admin browser
+flows and session restoration after refresh were Manually Verified
+(Developer-confirmed). Customer, Manager, Staff, and Viewer browser flows
+remain unverified. Product/Category lifecycle mutations and Product Price
+writes have not been browser-verified. The full Inventory Management,
+Cart/Checkout, Orders, Payments, Fulfilment, Shipping Addresses, and image
+upload workflows remain future work; see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md)
+and [WEEK_4_REVIEW.md](./WEEK_4_REVIEW.md).
 
 ## 3. High-Level Architecture
 

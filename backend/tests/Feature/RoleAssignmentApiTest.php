@@ -76,14 +76,15 @@ test('an unauthenticated request is rejected with the common error envelope', fu
         ]);
 });
 
-test('a non-Admin cannot replace roles', function () {
-    $actor = createRoleAssignmentApiTestUser(['Manager']);
+test('non-Admin roles receive 403 when replacing roles and leave assignments unchanged', function (
+    string $roleName,
+) {
+    $actor = createRoleAssignmentApiTestUser([$roleName]);
     $target = createRoleAssignmentApiTestUser(['Staff']);
 
     /** @var TestCase $this */
     replaceRoleAssignmentApiRoles($this, $actor, $target->getKey(), ['roles' => ['Viewer']])
-        ->assertForbidden()
-        ->assertExactJson([
+        ->assertForbidden()->assertExactJson([
             'error' => [
                 'code' => 'FORBIDDEN',
                 'message' => 'Forbidden.',
@@ -91,7 +92,12 @@ test('a non-Admin cannot replace roles', function () {
         ]);
 
     expect($target->fresh()->roles()->pluck('role_name')->all())->toBe(['Staff']);
-});
+})->with([
+    'Manager' => ['Manager'],
+    'Staff' => ['Staff'],
+    'Viewer' => ['Viewer'],
+    'Customer' => ['Customer'],
+]);
 
 test('an invalid role set cannot replace another user roles', function () {
     $actor = createRoleAssignmentApiTestUser(['Admin', 'Staff']);

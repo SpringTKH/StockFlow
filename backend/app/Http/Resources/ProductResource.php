@@ -14,7 +14,7 @@ class ProductResource extends JsonResource
     public function toArray(Request $request): array
     {
         $fields = [
-            'id' => $this->getKey(),
+            'id' => (string) $this->getKey(),
             'name' => $this->name,
             'description' => $this->description,
             'category' => [
