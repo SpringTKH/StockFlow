@@ -2,10 +2,14 @@
 
 use App\Http\Controllers\AuthenticationController;
 use App\Http\Controllers\CategoryController;
+use App\Http\Controllers\InventoryController;
+use App\Http\Controllers\OrderController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\RegistrationController;
 use App\Http\Controllers\RoleAssignmentController;
 use App\Models\Category;
+use App\Models\Inventory;
+use App\Models\Order;
 use App\Models\Product;
 use Illuminate\Support\Facades\Route;
 
@@ -51,4 +55,22 @@ Route::middleware('auth:sanctum')->group(function () {
         ->can('reactivate', 'product');
     Route::put('/products/{product}/prices/{currency}', [ProductController::class, 'putPrice'])
         ->can('managePrices', 'product');
+
+    Route::get('/inventory', [InventoryController::class, 'index'])
+        ->can('viewAny', Inventory::class);
+    Route::get('/inventory/transactions', [InventoryController::class, 'transactions'])
+        ->can('viewAny', Inventory::class);
+    Route::post('/inventory/transactions/{transactionId}/reverse', [InventoryController::class, 'reverse'])
+        ->can('reverseManual', Inventory::class);
+    Route::get('/inventory/{productId}', [InventoryController::class, 'show'])
+        ->can('viewAny', Inventory::class);
+
+    Route::get('/orders', [OrderController::class, 'index'])
+        ->can('viewAny', Order::class);
+    Route::get('/orders/{orderId}', [OrderController::class, 'show'])
+        ->can('viewAny', Order::class);
+    Route::patch('/orders/{orderId}/status', [OrderController::class, 'updateStatus'])
+        ->can('advanceStatus', Order::class);
+    Route::post('/orders/{orderId}/cancel', [OrderController::class, 'cancel'])
+        ->can('cancel', Order::class);
 });

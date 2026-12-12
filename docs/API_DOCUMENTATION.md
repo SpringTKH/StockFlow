@@ -1,10 +1,13 @@
 # StockFlow Backend API
 
-**Status:** Implemented Laravel API, reviewed 2026-12-03. This describes the
-current Backend routes and resources and their React Frontend client contract.
-See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) and
-[WEEK_4_REVIEW.md](./WEEK_4_REVIEW.md) for implementation and verification
-limits. The removed validation diagnostic route is not an active API.
+**Status:** Implemented Laravel API, reviewed 2026-12-12 (Week 5 Day 5). This
+describes the currently registered production Backend routes, resources,
+authorization rules, and error contracts. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md),
+[WEEK_4_REVIEW.md](./WEEK_4_REVIEW.md), and
+[WEEK_5_REVIEW.md](./WEEK_5_REVIEW.md)
+for implementation scope and verification limits. The removed validation
+diagnostic route is not an active API, and internal domain services without
+production routes (such as Stock Adjustment) are explicitly distinguished below.
 
 ## Conventions and authentication
 
@@ -22,9 +25,11 @@ been fully verified.
 
 Protected operations require an authenticated session and backend authorization.
 An invalid or empty role set receives Visitor-equivalent public reads, not
-protected grants. Registration, login, role, Category, Product and Price
-mutation requests reject unknown fields; logout does not apply that check.
-Errors use:
+protected grants. Registration, login, role, Category, Product, Price,
+Inventory, and Order requests reject unknown fields or query parameters where
+validated; logout does not apply that check. Global `TrimStrings` middleware
+excludes `idempotency_key` (and `POST /api/products`) so idempotency keys are
+preserved verbatim. Errors use:
 
 ```json
 {"error":{"code":"VALIDATION_ERROR","message":"The request is invalid.","errors":{"name":["The name field is required."]}}}
@@ -33,9 +38,16 @@ Errors use:
 `errors` is included when validation details exist. Common outcomes are
 401 `UNAUTHENTICATED`, 403 `FORBIDDEN`, 404 `NOT_FOUND`, 409 `CONFLICT`,
 422 `VALIDATION_ERROR`, and 500 `INTERNAL_ERROR`; registration also returns
-503 if the canonical Customer role is missing. Not every status applies to
-every endpoint. Authentication/authorization and route binding may determine
-which error appears first.
+503 if the canonical Customer role is missing. Inventory and Order endpoints
+also return domain-specific 409 error codes: `REVERSAL_NOT_ALLOWED`,
+`ALREADY_REVERSED`, `INSUFFICIENT_STOCK`, `STOCK_CAPACITY_EXCEEDED`,
+`IDEMPOTENCY_CONFLICT`, `ORDER_PAYMENT_NOT_PAID`,
+`INVALID_ORDER_STATUS_TRANSITION`, `ORDER_ALREADY_CANCELLED`,
+`ORDER_CANCELLATION_NOT_ALLOWED`, `INVENTORY_RESTORATION_CONFLICT`, and
+`INVENTORY_RESTORATION_INVALID`. Not every status applies to every endpoint.
+For protected routes, Sanctum authentication (`401`) and route policy
+authorization (`403`) execute before FormRequest validation (`422`) and
+controller/service lookups (`404`/`409`).
 
 ## Health, registration and session
 
@@ -163,3 +175,219 @@ updates do not increment it. Existing rows are locked and updated atomically;
 the Product/Currency unique constraint is the final creation safeguard.
 Duplicate creation races map to 409, but the Day 7 independent-process race
 was blocked and is not claimed verified by that run.
+
+## Inventory
+
+All registered Inventory endpoints require Sanctum authentication
+(`auth:sanctum`). Unauthorized roles (including `Customer`), empty role sets,
+and unapproved role combinations receive `403 FORBIDDEN` before query/body
+validation or database lookups.
+
+| Method and path | Access | Policy / Ability | Success |
+|---|---|---|---|
+| `GET /api/inventory` | Admin, Manager, Admin + Manager, Staff, Viewer | `InventoryPolicy::viewAny` (`inventory.view`) | 200: paginated `data` array and `meta` |
+| `GET /api/inventory/{productId}` | Admin, Manager, Admin + Manager, Staff, Viewer | `InventoryPolicy::viewAny` (`inventory.view`) | 200: `data` Inventory object |
+| `GET /api/inventory/transactions` | Admin, Manager, Admin + Manager, Staff, Viewer | `InventoryPolicy::viewAny` (`inventory.view`) | 200: paginated `data` array and `meta` |
+| `POST /api/inventory/transactions/{transactionId}/reverse` | Admin, Manager, Admin + Manager | `InventoryPolicy::reverseManual` (`inventory.reverse_manual`) | 201 on new reversal, 200 on idempotent replay: `data` InventoryTransaction object |
+
+### Inventory list and detail
+
+- `GET /api/inventory` returns existing `inventories` rows only, ordered by
+  `product_id` ascending, including archived Products. Query parameters:
+  optional `page` (integer `>= 1`, default `1`) and `per_page` (integer `1`–`100`,
+  default `20`). Unknown query parameters return `422 VALIDATION_ERROR`.
+- `GET /api/inventory/{productId}` resolves the Product strictly without unsafe
+  PHP integer coercion (`Product::whereStrictId`). Missing Products, invalid
+  Product IDs, and Products without an `inventories` row return `404 NOT_FOUND`.
+  Read operations never create or mutate Inventory rows.
+- `InventoryResource` returns strictly:
+  - `id` (decimal string), `product_id` (decimal string), `current_stock` (integer),
+  - `product`: `id` (decimal string), `name`, `sku`, `is_active` (boolean).
+- Pricing (`selling_price`, `cost_price`), transaction history, and Customer
+  catalogue fields (`available_stock`, `availability_status`) are never exposed.
+- Customer stock availability (`IN_STOCK` / `OUT_OF_STOCK`) is exposed solely
+  through Customer reads on `GET /api/products` and `GET /api/products/{productId}`
+  via `InventoryAvailabilityReader` without exposing numeric stock counts.
+
+### Inventory transaction history
+
+- `GET /api/inventory/transactions` is read-only and returns immutable
+  `inventory_transactions` ordered by `created_at DESC, id DESC`, including
+  records associated with archived Products or Categories.
+- Supported optional query parameters (combined with `AND`; unknown parameters
+  return `422 VALIDATION_ERROR`):
+  - `product_id`: canonical positive unsigned BIGINT decimal string (no leading
+    zeros, `1`–`18446744073709551615`). A valid nonexistent `product_id` returns
+    `200` with an empty `data` array.
+  - `transaction_type`: exact canonical value (`Stock In`, `Stock Out`,
+    `Stock Adjustment`, `Sales Deduction`, or `Cancellation Restoration`).
+  - `movement_direction`: `IN` or `OUT`.
+  - `reference_number`: exact match `INV-YYYYMMDD-NNNNNN` with valid calendar date.
+  - `date_from`, `date_to`: strict UTC dates `YYYY-MM-DD` (`date_from <= date_to`);
+    `date_to` applies an exclusive upper bound at the start of the next UTC day.
+  - `page` (`>= 1`, default `1`) and `per_page` (`1`–`100`, default `20`).
+- `InventoryTransactionResource` returns: `id`, `inventory_id`, `product_id`,
+  `product` (`id`, `name`, `sku`, `is_active`), `reference_number`,
+  `transaction_type`, `movement_direction`, `quantity` (positive integer),
+  `reason` (string or `null`), `performed_by` (`{id, name}` or `null` for
+  system-generated transactions), `order_id` (decimal string or `null`),
+  `reversal_of_transaction_id` (decimal string or `null`),
+  `restores_transaction_id` (decimal string or `null`), and `created_at`
+  (UTC microsecond ISO-8601 `Y-m-d\TH:i:s.u\Z`). `idempotency_key` is never
+  exposed.
+
+### Manual inventory transaction reversal
+
+- `POST /api/inventory/transactions/{transactionId}/reverse` reverses an
+  eligible manual transaction atomically while leaving the original transaction
+  immutable.
+- Path parameter `transactionId`: canonical positive unsigned BIGINT decimal
+  string (`422 VALIDATION_ERROR` if malformed; `404 NOT_FOUND` if absent).
+- JSON request body (must be JSON; query parameters cannot satisfy or override
+  JSON fields; unknown body fields return `422 VALIDATION_ERROR`):
+  - `reason`: required string, trimmed via `Str::trim()`, non-empty, max 500 chars.
+  - `idempotency_key`: required ASCII string, 1–128 chars, preserved verbatim (no
+    leading/trailing whitespace, no NUL bytes, non-blank).
+- Eligibility and calculation rules:
+  - Eligible original types: `Stock In`, `Stock Out`, `Stock Adjustment`.
+  - System-generated `Sales Deduction` and `Cancellation Restoration` transactions
+    and existing reversal transactions (`reversal_of_transaction_id !== null`)
+    return `409 REVERSAL_NOT_ALLOWED`.
+  - Each eligible transaction may be reversed at most once (`409 ALREADY_REVERSED`).
+  - Reversal retains the original `transaction_type` and positive `quantity`,
+    uses the opposite `movement_direction` (`IN` ↔ `OUT`), links via
+    `reversal_of_transaction_id`, and receives a new unique `INV-YYYYMMDD-NNNNNN`
+    reference number.
+  - Negative resulting stock returns `409 INSUFFICIENT_STOCK`; exceeding
+    `INT UNSIGNED` max (`4294967295`) returns `409 STOCK_CAPACITY_EXCEEDED`.
+  - Replaying the same `idempotency_key` with matching actor, original
+    transaction, and normalized reason returns HTTP `200` with the committed
+    reversal transaction without mutating stock; reusing the key with different
+    parameters returns `409 IDEMPOTENCY_CONFLICT`.
+
+### Unexposed Inventory domain services (no production HTTP routes)
+
+- **Stock Adjustment (`StockAdjustmentService`):** Implemented and tested as a
+  transactional domain service (`App\Services\StockAdjustmentService`,
+  `App\Support\StockAdjustmentCalculator`, `App\Http\Requests\StockAdjustmentRequest`,
+  `InventoryPolicy::adjust`), including first-time Inventory creation on positive
+  adjustments, signed quantity calculation (`IN` / `OUT`), `INV-YYYYMMDD-NNNNNN`
+  reference generation, `StockCapacityExceededException` / `InsufficientStockException`
+  checks, and idempotent replay/conflict handling. **`POST /api/inventory/{productId}/adjustments`
+  is NOT registered in `backend/routes/api.php`** and is verified only through a
+  test-scoped harness in `StockAdjustmentContractTest.php`. Direct HTTP requests
+  to that path fail (`404`/`405`) with zero database mutation.
+- **Stock In / Stock Out endpoints:** Not yet implemented.
+- **Cancellation Restoration (`InventoryCancellationRestorationService`):**
+  Internal transactional domain service invoked exclusively by
+  `OrderCancellationService`; has no HTTP route and refuses execution outside an
+  active database transaction.
+
+## Order Management
+
+All registered Order endpoints require Sanctum authentication (`auth:sanctum`).
+Authentication (`401`) and route policy authorization (`403`) execute before
+FormRequest validation (`422`) and resource lookups (`404`/`409`).
+
+| Method and path | Access | Policy / Ability | Success |
+|---|---|---|---|
+| `GET /api/orders` | Admin, Manager, Admin + Manager, Staff, Viewer, Customer | `OrderPolicy::viewAny` (`orders.view`) | 200: paginated `data` array and `meta` |
+| `GET /api/orders/{orderId}` | Admin, Manager, Admin + Manager, Staff, Viewer, Customer (own only) | `OrderPolicy::viewAny` + `OrderPolicy::view` (`orders.view`) | 200: `data` Order object |
+| `PATCH /api/orders/{orderId}/status` | Admin, Manager, Admin + Manager | `OrderPolicy::advanceStatus` (`orders.advance_status`) | 200: updated `data` Order object |
+| `POST /api/orders/{orderId}/cancel` | Admin, Manager, Admin + Manager, Staff, Customer (own Pending only) | `OrderPolicy::cancel` (`orders.cancel`) | 200: cancelled `data` Order object |
+
+### Order list and detail
+
+- `GET /api/orders` orders results by `created_at DESC, id DESC`. Supported
+  optional query parameters: `page` (`>= 1`, default `1`) and `per_page`
+  (`1`–`100`, default `20`); unknown query parameters return `422 VALIDATION_ERROR`.
+  For `Customer`, results are scoped in SQL to `orders.customer_id = authenticated_user.id`.
+- `GET /api/orders/{orderId}` validates `orderId` as a canonical positive
+  unsigned BIGINT decimal string (`422 VALIDATION_ERROR` if malformed) and
+  rejects any query parameters. Nonexistent orders and another Customer's order
+  both return identical `404 NOT_FOUND` (`The requested order was not found.`).
+- Role-aware `OrderResource` visibility:
+  - **All authorized roles (list & detail base fields):** `id`, `order_status`,
+    `payment_status`, `order_currency`, `subtotal`, `shipping_fee_snapshot`,
+    `total`, `cancellation_reason`, `created_at`, `updated_at` (all IDs as
+    decimal strings; decimals as exact strings; timestamps as UTC ISO-8601
+    microseconds).
+  - **Viewer:** Restricted strictly to the base fields above on both list and
+    detail; omits `customer_id`, `cancelled_by`, `items`, `sku_snapshot`, and
+    `shipping_address`.
+  - **Staff:** Includes `customer_id` and `cancelled_by`; on detail and
+    cancellation responses includes `items` (with `sku_snapshot`), while strictly
+    omitting `shipping_address`.
+  - **Customer:** Includes own `customer_id` and `cancelled_by`; on detail and
+    cancellation responses includes `items` (without `sku_snapshot`) and own
+    `shipping_address`.
+  - **Admin, Manager, Admin + Manager:** Full detail including `customer_id`,
+    `cancelled_by`, `items` (with `sku_snapshot`), and `shipping_address`.
+
+### Order status transitions
+
+- `PATCH /api/orders/{orderId}/status` accepts a strict JSON object body
+  (`{"status": "Processing"}` or `{"status": "Completed"}`). Non-JSON bodies,
+  JSON arrays/scalars, malformed `orderId`, unknown fields, or query-string
+  injection return `422 VALIDATION_ERROR`.
+- Permitted transitions:
+  - `Pending` → `Processing` (requires `payment_status === 'Paid'`; otherwise
+    returns `409 ORDER_PAYMENT_NOT_PAID`).
+  - `Processing` → `Completed`.
+- Skipped (`Pending → Completed`), self, reverse, `Completed`, `Cancelled`, or
+  cancellation transitions via this endpoint return
+  `409 INVALID_ORDER_STATUS_TRANSITION`. Missing orders return `404 NOT_FOUND`.
+- Status transitions update only the target `orders` row (`orders FOR UPDATE`)
+  and do not mutate Inventory.
+
+### Order cancellation and atomic inventory restoration
+
+- `POST /api/orders/{orderId}/cancel` accepts a strict JSON object body:
+  `{"cancellation_reason": "..."}` (required string, trimmed via `Str::trim()`,
+  non-empty, max 500 characters; unknown fields, non-JSON, arrays/scalars, or
+  query-string injection return `422 VALIDATION_ERROR`).
+- Authorization and lifecycle rules (re-evaluated under `orders FOR UPDATE`):
+  - `Admin`, `Manager`, `Admin + Manager`, and `Staff` may cancel `Pending` or
+    `Processing` orders.
+  - `Customer` may cancel only their own `Pending` order. Targeting another
+    Customer's order in *any* state (`Pending`, `Processing`, `Completed`, or
+    `Cancelled`) returns `404 NOT_FOUND` (zero status disclosure). Targeting
+    their own `Processing` order returns `409 ORDER_CANCELLATION_NOT_ALLOWED`.
+  - `Completed` orders return `409 ORDER_CANCELLATION_NOT_ALLOWED`; already
+    `Cancelled` orders return `409 ORDER_ALREADY_CANCELLED`.
+- Atomic outcome:
+  - Inside one database transaction, every `Sales Deduction` linked to the order
+    is restored once via a system-generated `Cancellation Restoration`
+    (`movement_direction = 'IN'`, `user_id = NULL`, `restores_transaction_id`
+    referencing the original `Sales Deduction`, `reason` copied from the
+    trimmed `cancellation_reason`, unique `INV-YYYYMMDD-NNNNNN` reference),
+    affected `inventories.current_stock` values are incremented, and the order
+    is marked `Cancelled` with `cancelled_by` and `cancellation_reason`.
+  - Cancellation does **not** alter `payment_status` or trigger a refund.
+  - Capacity overflow returns `409 STOCK_CAPACITY_EXCEEDED`; anomalous existing
+    restorations return `409 INVENTORY_RESTORATION_CONFLICT`; invalid source
+    deductions return `409 INVENTORY_RESTORATION_INVALID`. Any failure rolls back
+    both Order and Inventory mutations completely.
+
+### Unimplemented commerce endpoints
+
+Cart, Checkout (Order creation), Payment Simulation, Saved Shipping Addresses,
+and the 24-hour Payment Expiry scheduler are not yet implemented.
+
+## Inventory and Order authorization matrix
+
+| Endpoint | Admin | Manager | Admin + Manager | Staff | Viewer | Customer | Visitor / Unauth | Empty / Invalid Role Set |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| `GET /api/inventory` | Allow | Allow | Allow | Allow | Allow | `403` | `401` | `403` |
+| `GET /api/inventory/{productId}` | Allow | Allow | Allow | Allow | Allow | `403` | `401` | `403` |
+| `GET /api/inventory/transactions` | Allow | Allow | Allow | Allow | Allow | `403` | `401` | `403` |
+| `POST /api/inventory/transactions/{transactionId}/reverse` | Allow | Allow | Allow | `403` | `403` | `403` | `401` | `403` |
+| `GET /api/orders` | All | All | All | All | All (restricted) | Own only | `401` | `403` |
+| `GET /api/orders/{orderId}` | Any | Any | Any | Any (no address) | Any (restricted) | Own (`404` other) | `401` | `403` |
+| `PATCH /api/orders/{orderId}/status` | Allow | Allow | Allow | `403` | `403` | `403` | `401` | `403` |
+| `POST /api/orders/{orderId}/cancel` | Pending / Processing | Pending / Processing | Pending / Processing | Pending / Processing | `403` | Own Pending (`404` other, `409` own Processing) | `401` | `403` |
+
+Valid role sets are single canonical roles (`Admin`, `Manager`, `Staff`,
+`Viewer`, `Customer`) and `Admin + Manager`. Any other multi-role combination
+(e.g., `Customer + Admin`, `Staff + Viewer`, `Manager + Staff`) or empty role
+set receives no protected abilities (`403 FORBIDDEN`).

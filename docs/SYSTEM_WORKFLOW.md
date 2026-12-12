@@ -5,25 +5,79 @@
 
 Confirmed behavior is based on [REQUIREMENTS.md](./REQUIREMENTS.md). Module ownership is described in [MODULE_BREAKDOWN.md](./MODULE_BREAKDOWN.md). Approved transaction boundaries and schema decisions are reflected in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). The sections below describe intended workflows; only the backend subset identified here is implemented.
 
-## Current backend workflows — Week 3
+## Current implemented backend workflows — Week 5
 
-- Registration assigns Customer and maps `MY`, `SG`, `US` to `MYR`, `SGD`,
-  `USD`; login establishes a session, and logout invalidates it. Protected
-  requests enforce current roles on the backend.
-- Admin replaces complete role sets; Category and Product mutations require
-  Admin or Manager. Their independent archive/reactivation does not delete
-  associated Product or Inventory data.
-- Admin or Manager creates/updates a Product/Currency price. Version starts at
-  1 and increases only for an actual Selling Price change; the update is
-  transactional and locks the existing row.
-- Visitors see active Product/Category data without price, SKU or availability.
-  Customers see only active Products in active Categories with a matching
-  account-currency price, plus read-only availability. Missing or zero stock
-  yields `OUT_OF_STOCK` without hiding the Product or creating Inventory.
+The following backend workflows are implemented and verified in the current
+repository (see [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) and
+[IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md)):
 
-The remaining Cart, Checkout, payment, Order, stock-mutation and frontend
-workflows below are design proposals or approved requirements, not implemented
-workflows. Browser-level session and API integration is unverified.
+- **Identity, Auth & Role Assignment:** Registration assigns Customer and maps
+  `MY`, `SG`, `US` to `MYR`, `SGD`, `USD`; Sanctum cookie sessions govern
+  login/logout; Admin replaces complete role sets using the Admin Role Row Mutex.
+- **Category, Product, Product Price & Customer Catalogue:** Admin/Manager
+  manage Categories, Products, and currency-specific Prices (`price_version`
+  increments only on Selling Price changes). Customers browse active Products
+  in active Categories with matching account-currency Prices and read-only
+  `IN_STOCK`/`OUT_OF_STOCK` availability without creating Inventory rows.
+- **Inventory Read, Transaction History & Manual Reversal:** Internal roles
+  (`Admin`, `Manager`, `Staff`, `Viewer`) read `GET /api/inventory`,
+  `GET /api/inventory/{productId}`, and `GET /api/inventory/transactions`.
+  `Admin` and `Manager` reverse eligible manual transactions (`Stock In`,
+  `Stock Out`, `Stock Adjustment`) through
+  `POST /api/inventory/transactions/{transactionId}/reverse` with idempotency
+  and immutable history.
+- **Stock Adjustment (Domain Service Only):** `StockAdjustmentService` and
+  `StockAdjustmentCalculator` implement signed adjustments, first-time
+  Inventory creation on positive adjustments, `INV-YYYYMMDD-NNNNNN` reference
+  generation, and idempotency replay/conflict handling. **`POST /api/inventory/{productId}/adjustments`
+  is not yet registered as a production HTTP route.**
+- **Order Query, Status Transitions & Atomic Cancellation Restoration:**
+  Authenticated roles read `GET /api/orders` and `GET /api/orders/{orderId}`
+  within role-specific ownership and field-visibility rules. `Admin` and
+  `Manager` advance statuses (`Pending` → `Processing` when `Paid`;
+  `Processing` → `Completed`) via `PATCH /api/orders/{orderId}/status`.
+  `Admin`, `Manager`, `Staff` (`Pending`/`Processing`) and `Customer` (own
+  `Pending` only) cancel orders via `POST /api/orders/{orderId}/cancel`,
+  atomically restoring every associated `Sales Deduction` via a linked
+  `Cancellation Restoration` and incrementing affected `inventories.current_stock`.
+
+### Cross-module relationships and lock ordering (implemented in Week 5)
+
+- **Entity linkage:** An `Order` owns `OrderItem` snapshots and
+  `OrderAddressSnapshot`. `Sales Deduction` rows in `inventory_transactions`
+  reference both `orders.id` and `inventories.id` (which belongs to `products.id`).
+  On cancellation, `InventoryCancellationRestorationService` creates one
+  `Cancellation Restoration` (`movement_direction = 'IN'`, `user_id = NULL`,
+  `restores_transaction_id` referencing the original `Sales Deduction`) per
+  deduction, increases `inventories.current_stock` (making zero-stock Products
+  transition from `OUT_OF_STOCK` to `IN_STOCK` in the Customer Catalogue), and
+  leaves both `Sales Deduction` and `Cancellation Restoration` permanently
+  non-reversible through manual reversal (`409 REVERSAL_NOT_ALLOWED`).
+- **Stock Adjustment & Transaction History:** `StockAdjustmentService` updates
+  (or creates on positive adjustment) `inventories.current_stock` and writes an
+  immutable `Stock Adjustment` `InventoryTransaction` visible in
+  `GET /api/inventory/transactions`, eligible for at-most-once manual reversal.
+- **Implemented lock acquisition order (MySQL 8.4 InnoDB):**
+  - Order Cancellation + Restoration:
+    `orders` → `inventory_transactions` (`Sales Deduction`, `ORDER BY id ASC`) → `products` (`ORDER BY id ASC`) → `inventories` (`ORDER BY id ASC`).
+  - Manual Reversal:
+    `inventory_transactions` (target row) → `products` → `inventories`.
+  - Stock Adjustment:
+    `products` → `inventories`.
+  - Order Status Transition:
+    `orders` row only.
+  - All participating Inventory/Order services follow compatible `Product → Inventory`
+    ordering, and multi-item cancellation locks Products and Inventories in
+    ascending ID order. Independent-process concurrency tests (Week 5 Day 5
+    Stage 3) verified tested cross-module and opposite-order scenarios without
+    deadlocks; concurrency testing validates tested interleavings and is not a
+    mathematical proof that every conceivable database interleaving is
+    deadlock-free.
+
+Cart, Checkout (Order creation), Payment Simulation, Saved Shipping Addresses,
+Stock In / Stock Out HTTP endpoints, the Stock Adjustment production HTTP route,
+the 24-hour Payment Expiry scheduler, and Inventory/Order React frontend screens
+remain unimplemented.
 
 ## 1. Customer Registration and Login
 
@@ -139,7 +193,7 @@ without clearing later Cart Items.
 - **State changes:** Order Status changes Pending → Processing → Completed.
 - **Rules and invariants:** Statuses cannot be skipped; Pending → Processing requires Payment Status Paid and Admin/Manager confirmation; Processing → Completed requires processing and delivery complete and Admin/Manager confirmation. Completed cannot return to Processing. Staff cannot advance statuses.
 - **Failure/rejection:** Unpaid Orders cannot move to Processing. Viewer, Customer, and Staff cannot advance status. Invalid, skipped, reversed, or terminal transitions are rejected.
-- **Unresolved:** Additional internal delivery workflow details and implementation of transition concurrency control.
+- **Unresolved:** Additional internal delivery workflow details. Order status transition concurrency control is implemented via `orders FOR UPDATE` row locking in `OrderStatusTransitionService`.
 
 ## 9. Order Cancellation and Inventory Restoration
 
@@ -151,7 +205,7 @@ without clearing later Cart Items.
 - **Rules and invariants:** Customers, Admin, Manager, and Staff must provide a
 cancellation reason for user-initiated cancellation. Automatic expiry records a system-generated cancellation reason. A Cancelled Order cannot be cancelled again. Each Sales Deduction can have at most one corresponding Restoration; every Restoration references its specific Sales Deduction; an Order may have multiple pairs. Processing is idempotent. No partial cancellation/restoration outcome is permitted. System-generated Sales Deductions and Restorations are not manually reversed.
 - **Failure/rejection:** Wrong owner, disallowed actor, ineligible/Completed/already-Cancelled state, missing required reason, or failed restoration validation rejects the operation. A repeated request must not duplicate stock restoration.
-- Cancellation uses the approved all-or-nothing transaction boundary in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md); lock ordering remains open. Cancellation must not be described as a refund.
+- Cancellation uses the approved all-or-nothing transaction boundary in `OrderCancellationService` + `InventoryCancellationRestorationService` with lock order `orders → inventory_transactions (ASC) → products (ASC) → inventories (ASC)`. Cancellation does not modify `payment_status` and must not be described as a refund.
 
 ## 10. Manual Inventory Operations
 
@@ -162,7 +216,8 @@ cancellation reason for user-initiated cancellation. Automatic expiry records a 
 - **State changes:** Inventory balance and immutable transaction history; a reversal creates another linked transaction rather than editing the original.
 - **Rules and invariants:** Admin/Manager/Staff may Stock In and Stock Out; only Admin/Manager may Stock Adjust and reverse eligible manual Inventory Transactions. Staff, Viewer, and Customer cannot perform manual transaction reversals; Viewer is otherwise read-only. Reasons for Stock In, Stock Out, and Stock Adjustment are required and cannot be blank. Negative stock is prohibited. Each eligible manual transaction can be reversed at most once; reversal requires a correction reason, is not itself reversible, and cannot make stock negative. Sales Deductions and Cancellation Restorations cannot be manually reversed.
 - **Failure/rejection:** Insufficient stock, unauthorized role, invalid/zero adjustment, or ineligible/duplicate reversal is rejected.
-- **Unresolved:** Additional transaction fields, reversal reason validation details, and exact idempotency-key content format. Approved transaction fields include a globally unique non-NULL `idempotency_key VARCHAR(128)`, nullable `reason VARCHAR(500)`, and UTC `created_at DATETIME(6)` with no `updated_at`. Quantities use `INT UNSIGNED`; reference numbers use the confirmed `INV-YYYYMMDD-NNNNNN` format and must be generated uniquely without `COUNT(*) + 1`.
+- **Implementation boundary:** Transaction History (`GET /api/inventory/transactions`) and Manual Reversal (`POST /api/inventory/transactions/{transactionId}/reverse`) are implemented as production HTTP endpoints; Stock Adjustment is implemented as a domain service (`StockAdjustmentService`) without a registered production HTTP route; Stock In and Stock Out HTTP endpoints remain unimplemented.
+- **Unresolved:** Stock In and Stock Out HTTP contract details and any additional future transaction metadata. Approved implemented fields include globally unique non-NULL `idempotency_key VARCHAR(128)` (ASCII, preserved verbatim), nullable `reason VARCHAR(500)` (trimmed, non-empty for manual adjustments/reversals), UTC `created_at DATETIME(6)` with no `updated_at`, `INT UNSIGNED` quantities, and `INV-YYYYMMDD-NNNNNN` reference numbers generated without `COUNT(*) + 1`.
 
 ## 11. Order Status Lifecycle
 
@@ -185,7 +240,11 @@ stateDiagram-v2
 
 Successful Checkout, cancellation/restoration, Payment Success, Payment Failure,
 and Payment Expiry use the approved transaction boundaries documented in
-[SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). Exact lock ordering remains open.
+[SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). Implemented Week 5 Inventory and Order
+services use the lock hierarchy `orders → inventory_transactions (ASC) → products (ASC) → inventories (ASC)`
+(with `StockAdjustmentService` and `ManualReversalService` following compatible
+`Product → Inventory` order); lock ordering for unimplemented Checkout, Payment
+Simulation, and Payment Expiry workflows remains open.
 Payment Finalization Recovery and Payment Expiry automation are planned work;
 command mechanism and cadence remain open.
 
@@ -193,7 +252,7 @@ command mechanism and cadence remain open.
 
 1. Checkout Idempotency fingerprint field set and response-storage schema.
 2. Shared-database module ownership enforcement.
-3. Lock ordering and related concurrency details for inventory-sensitive workflows.
+3. Lock ordering and related concurrency details for unimplemented Checkout, Payment, and Expiry workflows.
 
 ### Other open or deferred questions
 

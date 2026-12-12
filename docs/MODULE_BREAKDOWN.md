@@ -5,14 +5,21 @@
 
 This document uses [REQUIREMENTS.md](./REQUIREMENTS.md) as the authority for confirmed business behavior. The six approved Task 2.5 schema reviews and approved transaction/locking decisions recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md) are authoritative; other draft API details remain unapproved unless separately confirmed.
 
-**Implementation status:** The responsibilities below are the target design,
-not proof that every module is implemented. Authentication and registration,
-role assignment, Category, Product, Product Price, Customer catalogue and
-read-only Inventory availability exist. Full Inventory Management, Cart,
-Checkout, Orders, Payments, fulfilment and Shipping Address Management do not.
-The React frontend is deferred. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md)
-for evidence and open decisions. The approved Role Assignment lock order is
-documented below; other workflow lock ordering remains subject to decisions.
+**Implementation status (Week 5 Day 5):** The responsibilities below are the
+target design, not proof that every module is implemented. Backend
+authentication and registration, role assignment, Category, Product, Product
+Price, Customer catalogue, Inventory read/history/reversal APIs, the Stock
+Adjustment domain service (without a production HTTP route), Order query/status
+transition/cancellation APIs with atomic Inventory Cancellation Restoration,
+and the Week 4 React frontend (auth, Category, Product, Pricing, Catalogue)
+exist. Stock In/Out APIs, the Stock Adjustment production HTTP route, Cart,
+Checkout, Payment Simulation, Saved Shipping Addresses, Expiry Scheduler, and
+Inventory/Order frontend screens remain unimplemented. See
+[IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) and
+[API_DOCUMENTATION.md](./API_DOCUMENTATION.md) for current evidence and open
+decisions. Role Assignment uses the Admin Role Row Mutex below, and Week 5
+Inventory/Order services follow `orders → inventory_transactions (ASC) → products (ASC) → inventories (ASC)`;
+lock ordering for unimplemented Checkout/Payment/Expiry workflows remains open.
 
 ## 1. Module Responsibility Matrix
 

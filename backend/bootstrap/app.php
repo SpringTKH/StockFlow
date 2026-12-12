@@ -1,11 +1,25 @@
 <?php
 
 use App\Exceptions\CategoryNameConflictException;
+use App\Exceptions\IdempotencyConflictException;
+use App\Exceptions\InsufficientStockException;
+use App\Exceptions\InvalidOrderStatusTransitionException;
+use App\Exceptions\InvalidSalesDeductionException;
+use App\Exceptions\OrderAlreadyCancelledException;
+use App\Exceptions\OrderCancellationNotAllowedException;
+use App\Exceptions\OrderPaymentNotPaidException;
 use App\Exceptions\ProductPriceConflictException;
 use App\Exceptions\ProductReactivationConflictException;
 use App\Exceptions\ProductSkuConflictException;
+use App\Exceptions\ReversalNotAllowedException;
+use App\Exceptions\SalesDeductionAlreadyRestoredException;
+use App\Exceptions\StockCapacityExceededException;
+use App\Exceptions\TransactionAlreadyReversedException;
 use App\Http\Responses\ApiErrorResponse;
 use App\Models\Category;
+use App\Models\Inventory;
+use App\Models\InventoryTransaction;
+use App\Models\Order;
 use App\Models\Product;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -30,6 +44,7 @@ return Application::configure(basePath: dirname(__DIR__))
             fn (Request $request) => $request->is('api/*') ? null : route('login'),
         );
         $middleware->trimStrings(except: [
+            'idempotency_key',
             fn (Request $request): bool => $request->isMethod('POST') && $request->is('api/products'),
         ]);
     })
@@ -61,11 +76,14 @@ return Application::configure(basePath: dirname(__DIR__))
             }
 
             if ($exception instanceof ModelNotFoundException) {
-                $message = $exception->getModel() === Category::class
-                    ? 'The requested category was not found.'
-                    : ($exception->getModel() === Product::class
-                        ? 'The requested product was not found.'
-                        : 'The requested user was not found.');
+                $message = match ($exception->getModel()) {
+                    Category::class => 'The requested category was not found.',
+                    Product::class => 'The requested product was not found.',
+                    Inventory::class => 'The requested inventory record was not found.',
+                    InventoryTransaction::class => 'The requested inventory transaction was not found.',
+                    Order::class => 'The requested order was not found.',
+                    default => 'The requested user was not found.',
+                };
 
                 return ApiErrorResponse::make('NOT_FOUND', $message, 404);
             }
@@ -102,6 +120,94 @@ return Application::configure(basePath: dirname(__DIR__))
                 );
             }
 
+            if ($exception instanceof ReversalNotAllowedException) {
+                return ApiErrorResponse::make(
+                    'REVERSAL_NOT_ALLOWED',
+                    'This inventory transaction cannot be reversed.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof TransactionAlreadyReversedException) {
+                return ApiErrorResponse::make(
+                    'ALREADY_REVERSED',
+                    'This inventory transaction has already been reversed.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof InsufficientStockException) {
+                return ApiErrorResponse::make(
+                    'INSUFFICIENT_STOCK',
+                    'Insufficient inventory stock to complete this operation.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof StockCapacityExceededException) {
+                return ApiErrorResponse::make(
+                    'STOCK_CAPACITY_EXCEEDED',
+                    'The resulting inventory stock exceeds the maximum supported capacity.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof IdempotencyConflictException) {
+                return ApiErrorResponse::make(
+                    'IDEMPOTENCY_CONFLICT',
+                    'This idempotency key has already been used for a different request.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof OrderPaymentNotPaidException) {
+                return ApiErrorResponse::make(
+                    'ORDER_PAYMENT_NOT_PAID',
+                    'Order payment status must be Paid before advancing to Processing.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof InvalidOrderStatusTransitionException) {
+                return ApiErrorResponse::make(
+                    'INVALID_ORDER_STATUS_TRANSITION',
+                    'The requested order status transition is not allowed.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof OrderAlreadyCancelledException) {
+                return ApiErrorResponse::make(
+                    'ORDER_ALREADY_CANCELLED',
+                    'This order has already been cancelled.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof OrderCancellationNotAllowedException) {
+                return ApiErrorResponse::make(
+                    'ORDER_CANCELLATION_NOT_ALLOWED',
+                    'This order cannot be cancelled.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof SalesDeductionAlreadyRestoredException) {
+                return ApiErrorResponse::make(
+                    'INVENTORY_RESTORATION_CONFLICT',
+                    'Order inventory restoration could not be completed due to inconsistent transaction state.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof InvalidSalesDeductionException) {
+                return ApiErrorResponse::make(
+                    'INVENTORY_RESTORATION_INVALID',
+                    'Order inventory restoration could not be completed due to invalid transaction state.',
+                    409,
+                );
+            }
+
             if ($exception instanceof DomainException) {
                 return ApiErrorResponse::make(
                     'CONFLICT',
@@ -120,7 +226,13 @@ return Application::configure(basePath: dirname(__DIR__))
                             ? 'The requested category was not found.'
                             : ($request->is('api/products/*')
                                 ? 'The requested product was not found.'
-                                : 'The requested user was not found.'),
+                                : ($request->is('api/inventory/transactions/*')
+                                    ? 'The requested inventory transaction was not found.'
+                                    : ($request->is('api/inventory/*')
+                                        ? 'The requested inventory record was not found.'
+                                        : ($request->is('api/orders/*')
+                                            ? 'The requested order was not found.'
+                                            : 'The requested user was not found.')))),
                         404,
                     ),
                     409 => ApiErrorResponse::make(
