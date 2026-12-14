@@ -45,7 +45,7 @@ class ProductRequest extends FormRequest
                 }
 
                 do {
-                    if (preg_match('~\A(?:[\\\\/]|[A-Za-z]:|[A-Za-z][A-Za-z0-9+.-]*://)~', $value)
+                    if (preg_match('~\A(?:[\\\\/]|[A-Za-z]:|[A-Za-z][A-Za-z0-9+.-]*:)~i', $value)
                         || preg_match('~(?:\A|[\\\\/])\.\.(?:[\\\\/]|\z)~', $value)) {
                         $fail('The image reference must be a relative storage key.');
 

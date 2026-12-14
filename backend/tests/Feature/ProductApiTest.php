@@ -1277,15 +1277,44 @@ test('image storage keys reject absolute and traversal paths on create and updat
         'name' => 'Image test', 'sku' => 'IMG-'.Str::random(10), 'category_id' => $category->getKey(), 'image_reference' => $key,
     ])->assertUnprocessable()->assertJsonPath('error.code', 'VALIDATION_ERROR');
     $this->putJson("/api/products/{$id}", [...productTestUpdatePayload($category->getKey()), 'image_reference' => $key])
-        ->assertUnprocessable();
-})->with(['/absolute.webp', 'C:\\absolute.webp', 'https://example.test/a.webp', '../outside.webp', 'products/../../outside.webp', 'products\\..\\..\\outside.webp', '%252e%252e%252foutside.webp']);
+        ->assertUnprocessable()->assertJsonPath('error.code', 'VALIDATION_ERROR');
+})->with([
+    '/absolute.webp',
+    'C:\\absolute.webp',
+    'https://example.test/a.webp',
+    'http://example.test/a.webp',
+    'https:example.test/a.webp',
+    'http:example.test/a.webp',
+    'data:image/png;base64,abc',
+    'DaTa:image/png;base64,abc',
+    'javascript:alert(1)',
+    'JaVaScRiPt:alert(1)',
+    '../outside.webp',
+    'products/../../outside.webp',
+    'products\\..\\..\\outside.webp',
+    '%252e%252e%252foutside.webp',
+]);
 
-test('valid image keys and null are accepted', function () {
+test('valid image keys and null are accepted on create and update', function () {
     $category = createProductTestCategory();
     $id = createProductTestProduct($category);
     $this->actingAs(createProductTestUser('Admin'), 'web');
-    $this->putJson("/api/products/{$id}", [...productTestUpdatePayload($category->getKey()), 'image_reference' => 'products/123/main.webp'])
-        ->assertOk()->assertJsonPath('data.image_reference', 'products/123/main.webp');
+    $this->postJson('/api/products', [
+        'name' => 'Image key test',
+        'sku' => 'IMG-'.Str::upper(Str::random(10)),
+        'category_id' => $category->getKey(),
+        'description' => null,
+        'image_reference' => 'products/example.png',
+    ])->assertCreated()->assertJsonPath('data.image_reference', 'products/example.png');
+    $this->postJson('/api/products', [
+        'name' => 'Image key null test',
+        'sku' => 'IMG-'.Str::upper(Str::random(10)),
+        'category_id' => $category->getKey(),
+        'description' => null,
+        'image_reference' => null,
+    ])->assertCreated()->assertJsonPath('data.image_reference', null);
+    $this->putJson("/api/products/{$id}", [...productTestUpdatePayload($category->getKey()), 'image_reference' => 'products/2026/example-image.webp'])
+        ->assertOk()->assertJsonPath('data.image_reference', 'products/2026/example-image.webp');
     $this->putJson("/api/products/{$id}", productTestUpdatePayload($category->getKey()))
         ->assertOk()->assertJsonPath('data.image_reference', null);
     $this->putJson("/api/products/{$id}", [...productTestUpdatePayload($category->getKey()), 'image_reference' => 'p/'.str_repeat('a', 510)])
