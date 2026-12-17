@@ -254,9 +254,13 @@ test('failed logout preserves auth state and returns the original error', async 
   assert.equal(latestAuth.authenticationError, logoutError);
 });
 
-test('refreshUser replaces the context user from the current-user endpoint', async () => {
-  setCurrentUserResult({ data: testUser });
+test('refreshUser replaces the context user and clears prior authenticationError', async () => {
+  const transientError = createApiError(503, 'Service unavailable.');
+  setCurrentUserError(transientError);
   await mountProvider();
+
+  assert.equal(latestAuth.status, 'loading');
+  assert.equal(latestAuth.authenticationError, transientError);
 
   const refreshedUser = { ...testUser, name: 'Refreshed User' };
   authService.getCurrentUser = async () => ({ data: refreshedUser });
@@ -266,6 +270,7 @@ test('refreshUser replaces the context user from the current-user endpoint', asy
 
   assert.equal(latestAuth.user, refreshedUser);
   assert.equal(latestAuth.status, 'authenticated');
+  assert.equal(latestAuth.authenticationError, null);
 });
 
 test('role helpers check the current user role names', async () => {

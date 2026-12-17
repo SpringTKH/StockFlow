@@ -11,7 +11,7 @@ class UserPolicy
         private readonly RoleAbilityMap $roleAbilityMap,
     ) {}
 
-    public function replaceRoles(User $actor, User $target): bool
+    public function replaceRoles(User $actor, ?User $target = null): bool
     {
         return $this->roleAbilityMap->allows(
             $actor->roles()->pluck('role_name')->all(),

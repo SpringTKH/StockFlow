@@ -380,3 +380,38 @@ test('query string reason cannot satisfy missing JSON body reason and JSON body 
             ],
         ]);
 });
+
+test('manual reversal rejects empty, malformed, array, and scalar JSON bodies with 422 errors.body', function (string $rawBody) {
+    $admin = createManualReversalContractTestUser(['Admin']);
+
+    $this->actingAs($admin, 'web')
+        ->call(
+            'POST',
+            '/api/inventory/transactions/42/reverse',
+            [],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_ACCEPT' => 'application/json',
+            ],
+            $rawBody,
+        )
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure([
+            'error' => [
+                'code',
+                'message',
+                'errors' => ['body'],
+            ],
+        ]);
+})->with([
+    'empty body' => [''],
+    'malformed JSON' => ['{"reason":'],
+    'JSON array' => ['["Correction reason", "rev-array-key"]'],
+    'JSON integer scalar' => ['123'],
+    'JSON string scalar' => ['"hello"'],
+    'JSON boolean scalar' => ['true'],
+    'JSON null scalar' => ['null'],
+]);

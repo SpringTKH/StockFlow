@@ -27,14 +27,21 @@ class ProductUpdateRequest extends FormRequest
         ];
     }
 
-    protected function prepareForValidation(): void
+    /**
+     * @return array<string, mixed>
+     */
+    public function validationData(): array
     {
-        if (is_string($this->input('name'))) {
-            $this->merge(['name' => trim($this->input('name'))]);
+        $body = $this->isJson() ? $this->json()->all() : $this->request->all();
+
+        if (array_key_exists('name', $body) && is_string($body['name'])) {
+            $body['name'] = trim($body['name']);
         }
-        if (is_string($this->input('image_reference'))) {
-            $this->merge(['image_reference' => trim($this->input('image_reference'))]);
+        if (array_key_exists('image_reference', $body) && is_string($body['image_reference'])) {
+            $body['image_reference'] = trim($body['image_reference']);
         }
+
+        return $body;
     }
 
     public function withValidator(Validator $validator): void

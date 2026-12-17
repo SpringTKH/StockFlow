@@ -12,7 +12,6 @@ use App\Support\RoleAbilityMap;
 use App\Support\RoleSetRules;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\Gate;
 
 class CategoryController extends Controller
@@ -21,7 +20,7 @@ class CategoryController extends Controller
         Request $request,
         RoleAbilityMap $roleAbilityMap,
         RoleSetRules $roleSetRules,
-    ): AnonymousResourceCollection {
+    ): JsonResponse {
         $user = $request->user();
         $categories = Category::query();
         $effectiveRoles = $user instanceof User
@@ -35,9 +34,12 @@ class CategoryController extends Controller
             $categories->where('is_active', true);
         }
 
-        return CategoryResource::collection(
-            $categories->orderBy('id')->get(),
-        );
+        $data = $categories->orderBy('id')->get()
+            ->map(static fn (Category $category): array => (new CategoryResource($category, $effectiveRoles))->resolve($request))
+            ->values()
+            ->all();
+
+        return response()->json(['data' => $data]);
     }
 
     public function show(
@@ -47,6 +49,7 @@ class CategoryController extends Controller
         RoleSetRules $roleSetRules,
     ): CategoryResource|JsonResponse {
         $user = $request->user();
+        $effectiveRoles = [];
 
         if ($user instanceof User) {
             $effectiveRoles = $roleSetRules->effectiveRoleNames(
@@ -75,7 +78,7 @@ class CategoryController extends Controller
             return $this->categoryNotFound();
         }
 
-        return new CategoryResource($category);
+        return new CategoryResource($category, $effectiveRoles);
     }
 
     public function store(

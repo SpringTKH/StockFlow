@@ -76,6 +76,19 @@ async function requestCsrfCookie(): Promise<void> {
   getXsrfToken();
 }
 
+function startCsrfRequest(): Promise<void> {
+  if (csrfInitialization) {
+    return csrfInitialization;
+  }
+
+  const initialization = requestCsrfCookie();
+  csrfInitialization = initialization.finally(() => {
+    csrfInitialization = undefined;
+  });
+
+  return csrfInitialization;
+}
+
 export function initializeCsrf(): Promise<void> {
   if (csrfInitialization) {
     return csrfInitialization;
@@ -86,10 +99,9 @@ export function initializeCsrf(): Promise<void> {
     return Promise.resolve();
   }
 
-  const initialization = requestCsrfCookie();
-  csrfInitialization = initialization.finally(() => {
-    csrfInitialization = undefined;
-  });
+  return startCsrfRequest();
+}
 
-  return csrfInitialization;
+export function refreshCsrf(): Promise<void> {
+  return startCsrfRequest();
 }

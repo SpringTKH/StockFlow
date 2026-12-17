@@ -293,3 +293,30 @@ test('malformed and nonexistent target IDs return the same generic 404 envelope'
     $malformed->assertNotFound()->assertExactJson($expected);
     $nonexistent->assertNotFound()->assertExactJson($expected);
 });
+
+test('non-Admin roles receive identical 403 FORBIDDEN for both existing and nonexistent target user IDs', function (array $roles) {
+    $actor = createRoleAssignmentApiTestUser($roles);
+    $existingTarget = createRoleAssignmentApiTestUser(['Staff']);
+
+    $expectedForbidden = [
+        'error' => [
+            'code' => 'FORBIDDEN',
+            'message' => 'Forbidden.',
+        ],
+    ];
+
+    /** @var TestCase $this */
+    replaceRoleAssignmentApiRoles($this, $actor, $existingTarget->getKey(), ['roles' => ['Viewer']])
+        ->assertForbidden()
+        ->assertExactJson($expectedForbidden);
+
+    replaceRoleAssignmentApiRoles($this, $actor, 99999999, ['roles' => ['Viewer']])
+        ->assertForbidden()
+        ->assertExactJson($expectedForbidden);
+})->with([
+    'Manager' => [['Manager']],
+    'Staff' => [['Staff']],
+    'Viewer' => [['Viewer']],
+    'Customer' => [['Customer']],
+    'Empty role set' => [[]],
+]);

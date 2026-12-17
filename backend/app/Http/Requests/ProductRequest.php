@@ -62,30 +62,38 @@ class ProductRequest extends FormRequest
         ];
     }
 
-    protected function prepareForValidation(): void
+    /**
+     * @return array<string, mixed>
+     */
+    public function validationData(): array
     {
+        $body = $this->isJson() ? $this->json()->all() : $this->request->all();
+
         foreach (['name', 'sku', 'description', 'category_id', 'image_reference'] as $field) {
-            if (is_string($this->input($field))) {
-                $value = $this->input($field);
+            if (array_key_exists($field, $body) && is_string($body[$field])) {
+                $value = $body[$field];
                 $value = $field === 'sku'
                     ? (preg_replace('/\A[\s\p{Z}]+|[\s\p{Z}]+\z/u', '', $value) ?? trim($value, " \t\n\r\v\x0C"))
                     : Str::trim($value);
-                $this->merge([$field => $value === '' && $field !== 'sku' ? null : $value]);
+                $body[$field] = $value === '' && $field !== 'sku' ? null : $value;
             }
         }
+
+        return $body;
     }
 
     public function withValidator(Validator $validator): void
     {
         $body = $this->isJson() ? $this->json()->all() : $this->request->all();
-        $validator->after(function (Validator $validator) use ($body): void {
+        $normalizedData = $this->validationData();
+        $validator->after(function (Validator $validator) use ($body, $normalizedData): void {
             foreach (array_keys($body) as $field) {
                 if (! is_string($field) || ! in_array($field, ['name', 'description', 'sku', 'category_id', 'image_reference'], true)) {
                     $validator->errors()->add((string) $field, 'Unknown request field.');
                 }
             }
 
-            $sku = $this->input('sku');
+            $sku = $normalizedData['sku'] ?? null;
             if ($sku === '') {
                 $validator->errors()->add('sku', 'The sku field is required.');
             } elseif (is_string($sku) && mb_strlen($sku) > 64 && ! $validator->errors()->has('sku')) {

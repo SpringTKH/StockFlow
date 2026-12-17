@@ -3,12 +3,14 @@
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
 beforeEach(function () {
+    Cache::flush();
     DB::beginTransaction();
 
     Role::query()->firstOrCreate(['role_name' => 'Customer']);
@@ -257,3 +259,120 @@ test('unauthenticated user cannot log out', function () {
         ->assertUnauthorized()
         ->assertJsonPath('error.code', 'UNAUTHENTICATED');
 });
+
+test('login throttles repeated failed attempts per normalized email and IP with 429 TOO_MANY_REQUESTS and recovers after window expiry', function () {
+    $password = 'valid-rate-limit-password';
+    $user = createAuthenticationTestUser(password: $password);
+    $otherUser = createAuthenticationTestUser(password: $password);
+    /** @var TestCase $this */
+    $sessionId = startAuthenticationSpaSession($this);
+
+    // 5 failed attempts (mixing case/whitespace) hit 401
+    for ($attempt = 1; $attempt <= 5; $attempt++) {
+        $submittedEmail = $attempt % 2 === 0 ? '  '.strtoupper($user->email).'  ' : $user->email;
+        postAuthenticationRequest($this, '/api/login', [
+            'email' => $submittedEmail,
+            'password' => 'wrong-password',
+        ], $sessionId)->assertUnauthorized();
+    }
+
+    // 6th attempt for the same account+IP returns 429 TOO_MANY_REQUESTS with Retry-After header
+    $throttled = postAuthenticationRequest($this, '/api/login', [
+        'email' => $user->email,
+        'password' => $password,
+    ], $sessionId);
+
+    $throttled->assertStatus(429)
+        ->assertExactJson([
+            'error' => [
+                'code' => 'TOO_MANY_REQUESTS',
+                'message' => 'Too many requests. Please try again later.',
+            ],
+        ])
+        ->assertHeader('Retry-After');
+    expect((int) $throttled->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1);
+
+    // A different account sharing the same IP is NOT blocked by the first account's limit
+    postAuthenticationRequest($this, '/api/login', [
+        'email' => $otherUser->email,
+        'password' => $password,
+    ], $sessionId)->assertOk();
+    Auth::forgetGuards();
+
+    // After the 60-second rolling window expires, legitimate login succeeds again
+    $this->travel(61)->seconds();
+
+    postAuthenticationRequest($this, '/api/login', [
+        'email' => $user->email,
+        'password' => $password,
+    ], $sessionId)->assertOk();
+});
+
+test('successful logins do not accumulate failed-attempt counts for the email+IP limiter', function () {
+    $password = 'valid-repeat-login-password';
+    $user = createAuthenticationTestUser(password: $password);
+    /** @var TestCase $this */
+    $sessionId = startAuthenticationSpaSession($this);
+
+    for ($attempt = 1; $attempt <= 6; $attempt++) {
+        $response = postAuthenticationRequest($this, '/api/login', [
+            'email' => $user->email,
+            'password' => $password,
+        ], $sessionId);
+
+        $response->assertOk();
+        $sessionId = $response->getCookie(config('session.cookie'))->getValue();
+        Auth::forgetGuards();
+    }
+});
+
+test('login enforces independent IP-level limit of 20 requests per minute with 429 TOO_MANY_REQUESTS', function () {
+    /** @var TestCase $this */
+    $sessionId = startAuthenticationSpaSession($this);
+
+    for ($attempt = 1; $attempt <= 20; $attempt++) {
+        postAuthenticationRequest($this, '/api/login', [
+            'email' => "ip-throttle-{$attempt}-".Str::uuid().'@example.test',
+            'password' => 'wrong-password',
+        ], $sessionId)->assertUnauthorized();
+    }
+
+    $throttled = postAuthenticationRequest($this, '/api/login', [
+        'email' => 'ip-throttle-21-'.Str::uuid().'@example.test',
+        'password' => 'wrong-password',
+    ], $sessionId);
+
+    $throttled->assertStatus(429)
+        ->assertExactJson([
+            'error' => [
+                'code' => 'TOO_MANY_REQUESTS',
+                'message' => 'Too many requests. Please try again later.',
+            ],
+        ])
+        ->assertHeader('Retry-After');
+    expect((int) $throttled->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1);
+
+    // After the 1-minute window expires, requests are accepted again
+    $this->travel(61)->seconds();
+
+    postAuthenticationRequest($this, '/api/login', [
+        'email' => 'ip-throttle-after-window-'.Str::uuid().'@example.test',
+        'password' => 'wrong-password',
+    ], $sessionId)->assertUnauthorized();
+});
+
+test('existing accounts with passwords shorter than 12 chars or longer than 72 bytes can still authenticate', function (string $legacyPassword) {
+    $user = createAuthenticationTestUser(password: $legacyPassword);
+    /** @var TestCase $this */
+    $sessionId = startAuthenticationSpaSession($this);
+
+    postAuthenticationRequest($this, '/api/login', [
+        'email' => $user->email,
+        'password' => $legacyPassword,
+    ], $sessionId)
+        ->assertOk()
+        ->assertJsonPath('data.email', $user->email);
+})->with([
+    'legacy short password (6 chars)' => ['short6'],
+    'legacy long password (80 ASCII bytes)' => [str_repeat('x', 80)],
+]);

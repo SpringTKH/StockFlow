@@ -11,6 +11,7 @@ use App\Models\Category;
 use App\Models\Inventory;
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\User;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', function () {
@@ -20,8 +21,10 @@ Route::get('/health', function () {
     ]);
 });
 
-Route::post('/register', RegistrationController::class);
-Route::post('/login', [AuthenticationController::class, 'login']);
+Route::post('/register', RegistrationController::class)
+    ->middleware('throttle:register');
+Route::post('/login', [AuthenticationController::class, 'login'])
+    ->middleware('throttle:login');
 
 Route::get('/categories', [CategoryController::class, 'index']);
 Route::get('/categories/{category}', [CategoryController::class, 'show']);
@@ -34,7 +37,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthenticationController::class, 'logout']);
     Route::put('/users/{userId}/roles', RoleAssignmentController::class)
         ->whereNumber('userId')
-        ->can('replaceRoles', 'userId');
+        ->can('replaceRoles', User::class);
 
     Route::post('/categories', [CategoryController::class, 'store'])
         ->can('create', Category::class);

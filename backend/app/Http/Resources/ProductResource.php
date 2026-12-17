@@ -11,6 +11,16 @@ use LogicException;
 
 class ProductResource extends JsonResource
 {
+    /**
+     * @param  list<string>|null  $effectiveRoles
+     */
+    public function __construct(
+        mixed $resource,
+        private readonly ?array $effectiveRoles = null,
+    ) {
+        parent::__construct($resource);
+    }
+
     public function toArray(Request $request): array
     {
         $fields = [
@@ -33,7 +43,7 @@ class ProductResource extends JsonResource
             return $fields;
         }
 
-        $effectiveRoles = app(RoleSetRules::class)->effectiveRoleNames(
+        $effectiveRoles = $this->effectiveRoles ?? app(RoleSetRules::class)->effectiveRoleNames(
             $user->roles()->pluck('role_name')->all(),
         );
         $roleAbilityMap = app(RoleAbilityMap::class);

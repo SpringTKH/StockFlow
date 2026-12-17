@@ -174,7 +174,7 @@ class ProductController extends Controller
         RoleSetRules $roleSetRules,
         InventoryAvailabilityReader $inventoryAvailabilityReader,
     ): array|JsonResponse {
-        $this->rejectUnknownRequestFields($request, ['page', 'per_page']);
+        $this->rejectUnknownQueryParameters($request, ['page', 'per_page']);
         $validated = $request->validate([
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
@@ -224,8 +224,13 @@ class ProductController extends Controller
             }
         }
 
+        $data = array_map(
+            static fn (Product $product): array => (new ProductResource($product, $effectiveRoles))->resolve($request),
+            $products,
+        );
+
         return [
-            'data' => ProductResource::collection($products)->resolve($request),
+            'data' => $data,
             'meta' => [
                 'current_page' => $paginator->currentPage(),
                 'per_page' => $paginator->perPage(),

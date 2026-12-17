@@ -1,6 +1,6 @@
 import { ApiError, type BackendErrorDetails } from './apiError';
 import { getApiBaseUrl } from './apiConfig';
-import { getXsrfToken, initializeCsrf } from './csrf';
+import { getXsrfToken, initializeCsrf, refreshCsrf } from './csrf';
 
 type ApiRequestOptions = Omit<RequestInit, 'body'> & {
   body?: unknown;
@@ -24,15 +24,30 @@ async function parseResponse(response: Response): Promise<unknown> {
   }
 }
 
+function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+
+  const trimmed = headerValue.trim();
+
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined;
+  }
+
+  const seconds = Number(trimmed);
+  return Number.isSafeInteger(seconds) ? seconds : undefined;
+}
+
 function headersFor(
-  body: unknown,
+  hasBody: boolean,
   headers?: HeadersInit,
   xsrfToken?: string,
 ): Headers {
   const headersObject = new Headers(headers);
   headersObject.set('Accept', 'application/json');
 
-  if (body !== undefined) {
+  if (hasBody) {
     headersObject.set('Content-Type', 'application/json');
   }
 
@@ -47,28 +62,21 @@ function isStateChangingMethod(method: string): boolean {
   return ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase());
 }
 
-async function request<T>(
+async function sendRequest(
   method: string,
-  path: string,
-  options: ApiRequestOptions = {},
-): Promise<T> {
-  const { body, headers, ...requestOptions } = options;
-  let xsrfToken: string | undefined;
-
-  if (isStateChangingMethod(method)) {
-    await initializeCsrf();
-    xsrfToken = getXsrfToken();
-  }
-
-  let response: Response;
-
+  url: string,
+  serializedBody: string | undefined,
+  headers: HeadersInit | undefined,
+  requestOptions: Omit<RequestInit, 'body' | 'headers'>,
+  xsrfToken: string | undefined,
+): Promise<Response> {
   try {
-    response = await fetch(normalizeUrl(path), {
+    return await fetch(url, {
       ...requestOptions,
       method,
       credentials: 'include',
-      headers: headersFor(body, headers, xsrfToken),
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: headersFor(serializedBody !== undefined, headers, xsrfToken),
+      body: serializedBody,
     });
   } catch (error) {
     if (error instanceof ApiError) {
@@ -82,6 +90,45 @@ async function request<T>(
           ? `Unable to reach the API: ${error.message}`
           : 'Unable to reach the API.',
     });
+  }
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<T> {
+  const { body, headers, ...requestOptions } = options;
+  const stateChanging = isStateChangingMethod(method);
+  const url = normalizeUrl(path);
+  const serializedBody = body === undefined ? undefined : JSON.stringify(body);
+  let xsrfToken: string | undefined;
+
+  if (stateChanging) {
+    await initializeCsrf();
+    xsrfToken = getXsrfToken();
+  }
+
+  let response = await sendRequest(
+    method,
+    url,
+    serializedBody,
+    headers,
+    requestOptions,
+    xsrfToken,
+  );
+
+  if (stateChanging && response.status === 419) {
+    await refreshCsrf();
+    xsrfToken = getXsrfToken();
+    response = await sendRequest(
+      method,
+      url,
+      serializedBody,
+      headers,
+      requestOptions,
+      xsrfToken,
+    );
   }
 
   const payload = await parseResponse(response);
@@ -100,6 +147,9 @@ async function request<T>(
       status: response.status,
       code: details?.code,
       details,
+      retryAfterSeconds: parseRetryAfterSeconds(
+        response.headers.get('Retry-After'),
+      ),
       message:
         details?.message ??
         (typeof payload === 'string' && payload

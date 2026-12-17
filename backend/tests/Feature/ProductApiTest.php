@@ -1357,6 +1357,24 @@ test('pagination enforces default and maximum sizes with ascending ids', functio
     $this->getJson('/api/products?per_page=0')->assertUnprocessable();
 });
 
+test('product list rejects single and multiple unknown query parameters with 422 VALIDATION_ERROR', function () {
+    $category = createProductTestCategory();
+    createProductTestProduct($category);
+
+    $this->getJson('/api/products?page=1&per_page=20')->assertOk();
+
+    $this->getJson('/api/products?unknown=1')
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonPath('error.errors.unknown.0', 'Unknown request field.');
+
+    $this->getJson('/api/products?page=1&foo=bar&baz=qux')
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonPath('error.errors.foo.0', 'Unknown request field.')
+        ->assertJsonPath('error.errors.baz.0', 'Unknown request field.');
+});
+
 test('update and archive preserve inventory prices and historical inventory transactions', function () {
     $category = createProductTestCategory();
     $id = createProductTestProduct($category);
@@ -1756,4 +1774,85 @@ test('product price version follows actual selling price changes independently p
         'currency_code' => 'USD',
         'price_version' => 1,
     ]);
+});
+
+test('product list does not execute per-item role queries for authenticated users and still reflects live role changes', function () {
+    $category = createProductTestCategory(true);
+    for ($i = 0; $i < 10; $i++) {
+        $productId = createProductTestProduct($category, true);
+        DB::table('product_prices')->insert([
+            'product_id' => $productId,
+            'currency_code' => 'MYR',
+            'selling_price' => '20.00',
+            'cost_price' => '10.00',
+            'price_version' => 1,
+        ]);
+    }
+    $actor = createProductTestUser('Admin', 'MY');
+
+    $roleQueries = 0;
+    $tracking = true;
+    DB::listen(function (QueryExecuted $query) use (&$roleQueries, &$tracking): void {
+        if ($tracking && str_contains(strtolower($query->sql), '`user_role`')) {
+            $roleQueries++;
+        }
+    });
+
+    $firstResponse = $this->actingAs($actor, 'web')
+        ->getJson('/api/products?per_page=10')
+        ->assertOk()
+        ->json('data');
+    $tracking = false;
+
+    expect($firstResponse)->toHaveCount(10)
+        ->and($roleQueries)->toBeLessThanOrEqual(3)
+        ->and($firstResponse[0])->toHaveKey('sku')
+        ->and($firstResponse[0]['selling_prices'][0])->toHaveKey('cost_price');
+
+    // Demote to Customer in DB and confirm next request immediately omits SKU and cost_price
+    $customerRoleId = Role::query()->where('role_name', 'Customer')->value('id');
+    $actor->roles()->sync([$customerRoleId]);
+
+    $secondResponse = $this->actingAs($actor, 'web')
+        ->getJson('/api/products?per_page=10')
+        ->assertOk()
+        ->json('data');
+
+    expect($secondResponse)->toHaveCount(10)
+        ->and($secondResponse[0])->not->toHaveKey('sku')
+        ->and($secondResponse[0])->not->toHaveKey('selling_prices')
+        ->and($secondResponse[0])->toHaveKey('availability_status');
+});
+
+test('product and price mutations ignore query string parameters and require body fields', function () {
+    $admin = createProductTestUser('Admin');
+    $category = createProductTestCategory(true);
+    $productId = createProductTestProduct($category, true);
+
+    $this->actingAs($admin, 'web')
+        ->postJson("/api/products?name=QueryName&sku=QRY-SKU-1&category_id={$category->getKey()}", [])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure(['error' => ['errors' => ['name', 'sku', 'category_id']]]);
+
+    $this->actingAs($admin, 'web')
+        ->putJson("/api/products/{$productId}?name=QueryUpdated&category_id={$category->getKey()}&description=abc&image_reference=a.png", [])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure(['error' => ['errors' => ['name', 'category_id', 'description', 'image_reference']]]);
+
+    $this->actingAs($admin, 'web')
+        ->putJson("/api/products/{$productId}/prices/MYR?selling_price=50.00&cost_price=20.00", [])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure(['error' => ['errors' => ['selling_price', 'cost_price']]]);
+
+    $this->actingAs($admin, 'web')
+        ->putJson("/api/products/{$productId}/prices/MYR?selling_price=999.00", [
+            'selling_price' => '45.00',
+            'cost_price' => '22.00',
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.selling_price', '45.00')
+        ->assertJsonPath('data.cost_price', '22.00');
 });

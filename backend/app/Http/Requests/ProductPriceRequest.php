@@ -13,6 +13,14 @@ class ProductPriceRequest extends FormRequest
         return true;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    public function validationData(): array
+    {
+        return $this->isJson() ? $this->json()->all() : $this->request->all();
+    }
+
     public function rules(): array
     {
         return [

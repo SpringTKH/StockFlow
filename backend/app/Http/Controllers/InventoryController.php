@@ -15,7 +15,6 @@ use App\Services\ManualReversalService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 
 class InventoryController extends Controller
 {
@@ -146,24 +145,6 @@ class InventoryController extends Controller
         return (new InventoryTransactionResource($result->reversalTransaction))
             ->response()
             ->setStatusCode($result->replayed ? 200 : 201);
-    }
-
-    /**
-     * @param  list<string>  $allowedParameters
-     */
-    private function rejectUnknownQueryParameters(Request $request, array $allowedParameters): void
-    {
-        $errors = [];
-
-        foreach (array_keys($request->query->all()) as $parameter) {
-            if (! is_string($parameter) || ! in_array($parameter, $allowedParameters, true)) {
-                $errors[(string) $parameter] = 'Unknown request field.';
-            }
-        }
-
-        if ($errors !== []) {
-            throw ValidationException::withMessages($errors);
-        }
     }
 
     private function inventoryNotFound(): JsonResponse

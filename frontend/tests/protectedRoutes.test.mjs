@@ -19,10 +19,12 @@ let Route;
 let Routes;
 let useLocation;
 let AuthProvider;
+let AppLayout;
 let AppRouter;
 let ProtectedRoute;
 let LoginPage;
 let UnauthorizedPage;
+let latestLocation;
 let PRODUCT_ROUTE_ROLES;
 let INVENTORY_ROUTE_ROLES;
 let authService;
@@ -73,6 +75,9 @@ before(async () => {
   });
 
   ({ AuthProvider } = await vite.ssrLoadModule('/src/app/AuthContext.tsx'));
+  ({ default: AppLayout } = await vite.ssrLoadModule(
+    '/src/components/layouts/AppLayout.tsx',
+  ));
   ({ default: AppRouter } = await vite.ssrLoadModule('/src/app/router.tsx'));
   ({ default: ProtectedRoute } = await vite.ssrLoadModule(
     '/src/app/ProtectedRoute.tsx',
@@ -117,6 +122,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmountApp();
+  latestLocation = undefined;
   authService.getCurrentUser = originalServiceMethods.getCurrentUser;
   authService.login = originalServiceMethods.login;
   authService.logout = originalServiceMethods.logout;
@@ -187,6 +193,14 @@ async function mountGuard(path = '/private', allowedRoles = ['Admin']) {
   await flushUpdates();
 }
 
+function LocationTracker() {
+  const location = useLocation();
+  React.useEffect(() => {
+    latestLocation = location;
+  }, [location]);
+  return null;
+}
+
 async function mountApplication(path) {
   const container = document.createElement('div');
   document.body.append(container);
@@ -200,6 +214,7 @@ async function mountApplication(path) {
         React.createElement(
           AuthProvider,
           null,
+          React.createElement(LocationTracker),
           React.createElement(AppRouter),
         ),
       ),
@@ -442,4 +457,198 @@ test('Unauthorized route keeps the shared topbar logout action available', async
 
   assert.match(document.body.textContent, /Logout could not be completed/);
   assert.match(document.body.textContent, /You do not have permission/);
+});
+
+test('explicit logout from a protected route clears navigation state so the next user lands on Dashboard', async () => {
+  const managerUser = {
+    ...user,
+    id: 3,
+    name: 'QA Manager',
+    email: 'manager@example.test',
+    roles: ['Manager'],
+  };
+  const staffUser = {
+    ...user,
+    id: 4,
+    name: 'QA Staff',
+    email: 'staff@example.test',
+    roles: ['Staff'],
+  };
+
+  let activeUser = managerUser;
+  authService.getCurrentUser = async () => {
+    if (!activeUser) {
+      throw createApiError(401, 'Authentication required.');
+    }
+
+    return { data: activeUser };
+  };
+  authService.logout = async () => {
+    activeUser = null;
+    return { message: 'Logout successful.' };
+  };
+  authService.login = async () => {
+    activeUser = staffUser;
+    return { message: 'Login successful.', data: staffUser };
+  };
+
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+
+  await act(async () => {
+    root.render(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/products/1/prices'] },
+        React.createElement(
+          AuthProvider,
+          null,
+          React.createElement(LocationTracker),
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: '/login',
+              element: React.createElement(LoginPage),
+            }),
+            React.createElement(
+              Route,
+              {
+                element: React.createElement(
+                  ProtectedRoute,
+                  { allowedRoles: PRODUCT_ROUTE_ROLES.internalView },
+                  React.createElement(AppLayout),
+                ),
+              },
+              React.createElement(Route, {
+                path: '/products/:productId/prices',
+                element: React.createElement('p', null, 'Protected Pricing View'),
+              }),
+            ),
+            React.createElement(
+              Route,
+              {
+                element: React.createElement(
+                  ProtectedRoute,
+                  null,
+                  React.createElement(AppLayout),
+                ),
+              },
+              React.createElement(Route, {
+                index: true,
+                element: React.createElement('p', null, 'Dashboard Home'),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+  await flushUpdates();
+
+  assert.equal(latestLocation.pathname, '/products/1/prices');
+  assert.match(document.body.textContent, /QA Manager/);
+  assert.match(document.body.textContent, /Protected Pricing View/);
+
+  await act(async () => {
+    findButton('Sign out').click();
+  });
+  await flushUpdates();
+
+  assert.equal(latestLocation.pathname, '/login');
+  assert.equal(latestLocation.state, null);
+  assert.match(document.body.textContent, /Sign in to continue/);
+  assert.doesNotMatch(document.body.textContent, /QA Manager/);
+
+  await setInputValue('email', 'staff@example.test');
+  await setInputValue('password', 'staff-password');
+  await submitLogin();
+  await flushUpdates();
+
+  assert.equal(latestLocation.pathname, '/');
+  assert.match(document.body.textContent, /QA Staff/);
+  assert.match(document.body.textContent, /Dashboard Home/);
+  assert.doesNotMatch(document.body.textContent, /Protected Pricing View/);
+});
+
+test('explicit logout from /unauthorized does not carry /unauthorized to the next user', async () => {
+  const managerUser = {
+    ...user,
+    id: 3,
+    name: 'QA Manager',
+    email: 'manager@example.test',
+    roles: ['Manager'],
+  };
+  const customerUser = {
+    ...user,
+    id: 6,
+    name: 'QA Customer',
+    email: 'customer@example.test',
+    roles: ['Customer'],
+  };
+
+  let activeUser = managerUser;
+  authService.getCurrentUser = async () => {
+    if (!activeUser) {
+      throw createApiError(401, 'Authentication required.');
+    }
+
+    return { data: activeUser };
+  };
+  authService.logout = async () => {
+    activeUser = null;
+    return { message: 'Logout successful.' };
+  };
+  authService.login = async () => {
+    activeUser = customerUser;
+    return { message: 'Login successful.', data: customerUser };
+  };
+
+  await mountApplication('/unauthorized');
+  assert.equal(latestLocation.pathname, '/unauthorized');
+  assert.match(document.body.textContent, /You do not have permission/);
+  assert.match(document.body.textContent, /QA Manager/);
+
+  await act(async () => {
+    findButton('Sign out').click();
+  });
+  await flushUpdates();
+
+  assert.equal(latestLocation.pathname, '/login');
+  assert.equal(latestLocation.state, null);
+  assert.match(document.body.textContent, /Sign in to continue/);
+  assert.doesNotMatch(document.body.textContent, /QA Manager/);
+
+  await setInputValue('email', 'customer@example.test');
+  await setInputValue('password', 'customer-password');
+  await submitLogin();
+  await flushUpdates();
+
+  assert.equal(latestLocation.pathname, '/');
+  assert.match(document.body.textContent, /Welcome, QA Customer/);
+  assert.doesNotMatch(document.body.textContent, /You do not have permission/);
+});
+
+test('unauthenticated redirect from /unauthorized lands on Dashboard after login', async () => {
+  let currentUserCalls = 0;
+  authService.getCurrentUser = async () => {
+    currentUserCalls += 1;
+    if (currentUserCalls === 1) {
+      throw createApiError(401, 'Authentication required.');
+    }
+
+    return { data: user };
+  };
+
+  await mountApplication('/unauthorized');
+  assert.equal(latestLocation.pathname, '/login');
+
+  await setInputValue('email', 'test@example.test');
+  await setInputValue('password', 'test-password');
+  await submitLogin();
+  await flushUpdates();
+
+  assert.equal(latestLocation.pathname, '/');
+  assert.match(document.body.textContent, /Welcome, Test User/);
 });

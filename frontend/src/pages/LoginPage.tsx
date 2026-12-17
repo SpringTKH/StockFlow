@@ -21,7 +21,9 @@ function getReturnPath(state: unknown): string {
     typeof from.pathname !== 'string' ||
     !from.pathname.startsWith('/') ||
     from.pathname.startsWith('//') ||
-    from.pathname.startsWith('/\\')
+    from.pathname.startsWith('/\\') ||
+    from.pathname === '/login' ||
+    from.pathname === '/unauthorized'
   ) {
     return '/';
   }
@@ -70,6 +72,25 @@ function getLoginError(error: unknown): {
             ? 'Please review the highlighted fields.'
             : 'Please check your details and try again.',
         fields,
+      };
+    }
+
+    if (error.status === 429) {
+      if (
+        typeof error.retryAfterSeconds === 'number' &&
+        error.retryAfterSeconds > 0
+      ) {
+        const unit = error.retryAfterSeconds === 1 ? 'second' : 'seconds';
+
+        return {
+          message: `Too many sign-in attempts. Please wait ${error.retryAfterSeconds} ${unit} and try again.`,
+          fields: {},
+        };
+      }
+
+      return {
+        message: 'Too many sign-in attempts. Please wait a moment and try again.',
+        fields: {},
       };
     }
 

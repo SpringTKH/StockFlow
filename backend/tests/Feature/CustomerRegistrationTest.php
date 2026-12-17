@@ -2,15 +2,17 @@
 
 use App\Models\Role;
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
 beforeEach(function () {
+    Cache::flush();
     DB::beginTransaction();
 
-    Role::query()->create(['role_name' => 'Customer']);
+    Role::query()->firstOrCreate(['role_name' => 'Customer']);
 });
 
 afterEach(function () {
@@ -179,4 +181,60 @@ test('supported countries derive the matching default currency', function (strin
     ['MY', 'MYR'],
     ['SG', 'SGD'],
     ['US', 'USD'],
+]);
+
+test('registration throttles excessive attempts per IP at 5 requests per minute with 429 TOO_MANY_REQUESTS and recovers after window expiry', function () {
+    /** @var TestCase $this */
+    for ($attempt = 1; $attempt <= 5; $attempt++) {
+        postCustomerRegistration($this, customerRegistrationPayload())->assertCreated();
+    }
+
+    $throttled = postCustomerRegistration($this, customerRegistrationPayload());
+
+    $throttled->assertStatus(429)
+        ->assertExactJson([
+            'error' => [
+                'code' => 'TOO_MANY_REQUESTS',
+                'message' => 'Too many requests. Please try again later.',
+            ],
+        ])
+        ->assertHeader('Retry-After');
+    expect((int) $throttled->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1);
+
+    $this->travel(61)->seconds();
+
+    postCustomerRegistration($this, customerRegistrationPayload())->assertCreated();
+});
+
+test('registration accepts valid passwords at 12-character minimum and 72-byte UTF-8 maximum without forced character classes', function (string $password) {
+    /** @var TestCase $this */
+    $payload = customerRegistrationPayload(['password' => $password]);
+
+    postCustomerRegistration($this, $payload)->assertCreated();
+
+    $user = User::query()->where('email', $payload['email'])->firstOrFail();
+    expect(Hash::check($password, $user->password))->toBeTrue();
+})->with([
+    'exactly 12 lowercase ASCII chars' => ['abcdefghijkl'],
+    'exactly 72 ASCII bytes' => [str_repeat('a', 72)],
+    'exactly 72 UTF-8 bytes using 3-byte chars (24 chars)' => [str_repeat('中', 24)],
+    'exactly 72 UTF-8 bytes using 4-byte emoji (18 chars)' => [str_repeat('😀', 18)],
+]);
+
+test('registration rejects passwords shorter than 12 characters or longer than 72 UTF-8 bytes', function (string $password) {
+    /** @var TestCase $this */
+    $payload = customerRegistrationPayload(['password' => $password]);
+
+    postCustomerRegistration($this, $payload)
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure(['error' => ['errors' => ['password']]]);
+
+    $this->assertDatabaseMissing('users', ['email' => $payload['email']]);
+})->with([
+    '11 ASCII chars (below minimum)' => ['abcdefghijk'],
+    '11 multi-byte chars (33 bytes, below 12-char minimum)' => [str_repeat('中', 11)],
+    '73 ASCII bytes (above 72-byte max)' => [str_repeat('a', 73)],
+    '25 3-byte UTF-8 chars (75 bytes, above 72-byte max)' => [str_repeat('中', 25)],
+    '19 4-byte UTF-8 emoji (76 bytes, above 72-byte max)' => [str_repeat('😀', 19)],
 ]);

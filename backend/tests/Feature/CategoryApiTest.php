@@ -557,3 +557,62 @@ test('Category-specific 404 handling leaves non-Category API 404 responses uncha
             ],
         ]);
 });
+
+test('category list does not execute per-item role queries for authenticated users and still reflects live role changes', function () {
+    $actor = createCategoryApiTestUser('Admin');
+    for ($i = 0; $i < 10; $i++) {
+        createCategoryApiTestCategory($i % 2 === 0);
+    }
+
+    $roleQueriesFirst = 0;
+    $tracking = true;
+    DB::listen(function (QueryExecuted $query) use (&$roleQueriesFirst, &$tracking): void {
+        if ($tracking && str_contains(strtolower($query->sql), '`user_role`')) {
+            $roleQueriesFirst++;
+        }
+    });
+
+    $firstResponse = $this->actingAs($actor, 'web')
+        ->getJson('/api/categories')
+        ->assertOk();
+    $tracking = false;
+
+    expect(count($firstResponse->json('data')))->toBeGreaterThanOrEqual(10)
+        ->and($roleQueriesFirst)->toBeLessThanOrEqual(3);
+
+    // Demote to Customer in DB and verify next request reads live roles without stale cross-request cache
+    $customerRoleId = Role::query()->where('role_name', 'Customer')->value('id');
+    $actor->roles()->sync([$customerRoleId]);
+
+    $secondResponse = $this->actingAs($actor, 'web')
+        ->getJson('/api/categories')
+        ->assertOk()
+        ->json('data');
+
+    expect($secondResponse)->not->toBeEmpty();
+    foreach ($secondResponse as $categoryItem) {
+        expect($categoryItem)->not->toHaveKey('is_active');
+    }
+});
+
+test('category mutations ignore query string parameters and require JSON body fields', function () {
+    $admin = createCategoryApiTestUser('Admin');
+    $category = createCategoryApiTestCategory(true, 'Existing Body Category');
+
+    $this->actingAs($admin, 'web')
+        ->postJson('/api/categories?name=QueryInjectedCreate', [])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure(['error' => ['errors' => ['name']]]);
+
+    $this->actingAs($admin, 'web')
+        ->putJson("/api/categories/{$category->getKey()}?name=QueryInjectedUpdate", [])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'VALIDATION_ERROR')
+        ->assertJsonStructure(['error' => ['errors' => ['name']]]);
+
+    $this->actingAs($admin, 'web')
+        ->putJson("/api/categories/{$category->getKey()}?name=QueryOverride", ['name' => '  Authoritative Body Name  '])
+        ->assertOk()
+        ->assertJsonPath('data.name', 'Authoritative Body Name');
+});

@@ -6,6 +6,7 @@ use App\Http\Resources\CustomerProfileResource;
 use App\Http\Responses\ApiErrorResponse;
 use App\Models\Role;
 use App\Models\User;
+use Closure;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,7 +24,16 @@ class RegistrationController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255'],
-            'password' => ['required', 'string'],
+            'password' => [
+                'required',
+                'string',
+                'min:12',
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (is_string($value) && strlen($value) > 72) {
+                        $fail('The password must not exceed 72 bytes.');
+                    }
+                },
+            ],
             'country' => ['required', 'string', Rule::in(array_keys(config('country_currency')))],
         ]);
 

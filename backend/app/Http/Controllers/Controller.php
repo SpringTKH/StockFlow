@@ -28,4 +28,22 @@ abstract class Controller
             throw ValidationException::withMessages($errors);
         }
     }
+
+    /**
+     * @param  list<string>  $allowedParameters
+     */
+    protected function rejectUnknownQueryParameters(Request $request, array $allowedParameters): void
+    {
+        $errors = [];
+
+        foreach (array_keys($request->query->all()) as $parameter) {
+            if (! is_string($parameter) || ! in_array($parameter, $allowedParameters, true)) {
+                $errors[(string) $parameter] = 'Unknown request field.';
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
 }

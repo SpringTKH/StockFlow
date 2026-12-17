@@ -9,6 +9,7 @@ use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -71,7 +72,7 @@ function createInventoryTransactionRecord(
     $transaction->reason = 'Model relationship test';
 
     if ($createdAt !== null) {
-        $transaction->created_at = \Illuminate\Support\Carbon::instance($createdAt);
+        $transaction->created_at = Carbon::instance($createdAt);
     }
 
     $transaction->save();

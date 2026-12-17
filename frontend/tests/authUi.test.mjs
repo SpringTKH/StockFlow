@@ -111,8 +111,13 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-function createApiError(status, message = 'Request failed.', details) {
-  return new ApiError({ message, status, details });
+function createApiError(
+  status,
+  message = 'Request failed.',
+  details,
+  retryAfterSeconds,
+) {
+  return new ApiError({ message, status, details, retryAfterSeconds });
 }
 
 async function mountApp(path = '/login') {
@@ -314,6 +319,46 @@ test('Backend validation details are displayed on the corresponding fields', asy
   assert.equal(
     document.querySelector('#login-email').getAttribute('aria-invalid'),
     'true',
+  );
+});
+
+test('HTTP 429 rate-limited login displays a user-friendly retry message with Retry-After seconds', async () => {
+  authService.login = async () => {
+    throw createApiError(
+      429,
+      'Too many requests. Please try again later.',
+      { code: 'TOO_MANY_REQUESTS' },
+      45,
+    );
+  };
+  await mountApp();
+
+  await setInputValue('email', 'test@example.test');
+  await setInputValue('password', 'bad-password');
+  await submitLogin();
+  await flushUpdates();
+
+  assert.match(
+    document.body.textContent,
+    /Too many sign-in attempts\. Please wait 45 seconds and try again\./,
+  );
+  assert.doesNotMatch(document.body.textContent, /stack|exception/i);
+});
+
+test('HTTP 429 rate-limited login displays a fallback retry message when Retry-After is absent', async () => {
+  authService.login = async () => {
+    throw createApiError(429, 'Too many requests. Please try again later.');
+  };
+  await mountApp();
+
+  await setInputValue('email', 'test@example.test');
+  await setInputValue('password', 'bad-password');
+  await submitLogin();
+  await flushUpdates();
+
+  assert.match(
+    document.body.textContent,
+    /Too many sign-in attempts\. Please wait a moment and try again\./,
   );
 });
 

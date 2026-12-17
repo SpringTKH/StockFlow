@@ -37,6 +37,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const response = await authService.getCurrentUser();
       setUser(response.data);
       setStatus('authenticated');
+      setAuthenticationError(null);
     } catch (error) {
       if (isUnauthenticated(error)) {
         setUser(null);

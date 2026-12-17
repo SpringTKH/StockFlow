@@ -13,6 +13,22 @@ class CategoryNameRequest extends FormRequest
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    public function validationData(): array
+    {
+        $body = $this->isJson()
+            ? $this->json()->all()
+            : $this->request->all();
+
+        if (array_key_exists('name', $body) && is_string($body['name'])) {
+            $body['name'] = trim($body['name']);
+        }
+
+        return $body;
+    }
+
+    /**
      * @return array<string, array<int, string>>
      */
     public function rules(): array
@@ -20,15 +36,6 @@ class CategoryNameRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:255'],
         ];
-    }
-
-    protected function prepareForValidation(): void
-    {
-        $name = $this->input('name');
-
-        if (is_string($name)) {
-            $this->merge(['name' => trim($name)]);
-        }
     }
 
     public function withValidator(Validator $validator): void

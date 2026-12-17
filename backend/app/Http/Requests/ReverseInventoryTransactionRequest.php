@@ -5,6 +5,8 @@ namespace App\Http\Requests;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Validator;
+use JsonException;
+use stdClass;
 
 class ReverseInventoryTransactionRequest extends FormRequest
 {
@@ -26,7 +28,17 @@ class ReverseInventoryTransactionRequest extends FormRequest
      */
     public function validationData(): array
     {
-        return $this->isJson() ? $this->json()->all() : [];
+        $body = $this->jsonObjectBody();
+
+        if ($body === null) {
+            return [];
+        }
+
+        if (array_key_exists('reason', $body) && is_string($body['reason'])) {
+            $body['reason'] = Str::trim($body['reason']);
+        }
+
+        return $body;
     }
 
     /**
@@ -50,43 +62,29 @@ class ReverseInventoryTransactionRequest extends FormRequest
         return StockAdjustmentRequest::isValidProductId($value);
     }
 
-    protected function prepareForValidation(): void
-    {
-        if (! $this->isJson()) {
-            return;
-        }
-
-        $json = $this->json();
-
-        if ($json->has('reason') && is_string($json->get('reason'))) {
-            $json->set('reason', Str::trim($json->get('reason')));
-        }
-    }
-
     public function withValidator(Validator $validator): void
     {
-        $isJson = $this->isJson();
-        $body = $isJson ? $this->json()->all() : [];
+        $body = $this->jsonObjectBody();
         $transactionId = $this->route('transactionId');
 
-        $validator->after(function (Validator $validator) use ($isJson, $body, $transactionId): void {
-            if (! $isJson) {
-                $validator->errors()->add('body', 'The request body must be JSON.');
-            }
-
-            foreach (array_keys($body) as $field) {
-                if (! is_string($field) || ! in_array($field, self::ALLOWED_FIELDS, true)) {
-                    $validator->errors()->add((string) $field, 'Unknown request field.');
+        $validator->after(function (Validator $validator) use ($body, $transactionId): void {
+            if ($body === null) {
+                $validator->errors()->add('body', 'The request body must be a valid JSON object.');
+            } else {
+                foreach (array_keys($body) as $field) {
+                    if (! is_string($field) || ! in_array($field, self::ALLOWED_FIELDS, true)) {
+                        $validator->errors()->add((string) $field, 'Unknown request field.');
+                    }
                 }
-            }
 
-            $idempotencyKey = $body['idempotency_key'] ?? null;
-            if (is_string($idempotencyKey) && ! $validator->errors()->has('idempotency_key')) {
-                if (trim($idempotencyKey) === '') {
-                    $validator->errors()->add('idempotency_key', 'The idempotency_key field is required.');
-                } elseif (strlen($idempotencyKey) > 128) {
-                    // Laravel skips non-implicit rules for NUL-only strings.
-                    $validator->errors()->add('idempotency_key', 'The idempotency_key field must not be greater than 128 characters.');
+                $idempotencyKey = $body['idempotency_key'] ?? null;
+                if (is_string($idempotencyKey) && ! $validator->errors()->has('idempotency_key')) {
+                    if (trim($idempotencyKey) === '') {
+                        $validator->errors()->add('idempotency_key', 'The idempotency_key field is required.');
+                    } elseif (strlen($idempotencyKey) > 128) {
+                        // Laravel skips non-implicit rules for NUL-only strings.
+                        $validator->errors()->add('idempotency_key', 'The idempotency_key field must not be greater than 128 characters.');
+                    }
                 }
             }
 
@@ -94,5 +92,32 @@ class ReverseInventoryTransactionRequest extends FormRequest
                 $validator->errors()->add('transactionId', 'The transactionId must be a valid positive unsigned BIGINT identifier.');
             }
         });
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function jsonObjectBody(): ?array
+    {
+        if (! $this->isJson()) {
+            return null;
+        }
+
+        $rawContent = $this->getContent();
+        if (trim($rawContent) === '') {
+            return null;
+        }
+
+        try {
+            $decoded = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+
+        if (! $decoded instanceof stdClass) {
+            return null;
+        }
+
+        return get_object_vars($decoded);
     }
 }

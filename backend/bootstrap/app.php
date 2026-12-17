@@ -27,6 +27,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -214,6 +215,14 @@ return Application::configure(basePath: dirname(__DIR__))
                     'The role assignment conflicts with a system constraint.',
                     409,
                 );
+            }
+
+            if ($exception instanceof ThrottleRequestsException) {
+                return ApiErrorResponse::make(
+                    'TOO_MANY_REQUESTS',
+                    'Too many requests. Please try again later.',
+                    429,
+                )->withHeaders($exception->getHeaders());
             }
 
             if ($exception instanceof HttpExceptionInterface) {

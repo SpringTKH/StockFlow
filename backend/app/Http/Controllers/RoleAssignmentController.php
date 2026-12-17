@@ -12,7 +12,7 @@ class RoleAssignmentController extends Controller
 {
     public function __invoke(
         ReplaceUserRolesRequest $request,
-        User $userId,
+        string $userId,
         RoleAssignmentService $roleAssignmentService,
     ): JsonResponse {
         $actor = $request->user();
@@ -21,10 +21,12 @@ class RoleAssignmentController extends Controller
             throw new AuthenticationException;
         }
 
+        $target = User::query()->findOrFail($userId);
+
         /** @var array{id: int|string, roles: list<string>} $result */
         $result = $roleAssignmentService->replaceRoles(
             $actor,
-            $userId,
+            $target,
             $request->validated()['roles'],
         );
 
