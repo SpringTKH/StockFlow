@@ -4,13 +4,16 @@ namespace App\Services;
 
 use App\Exceptions\OrderAlreadyCancelledException;
 use App\Exceptions\OrderCancellationNotAllowedException;
+use App\Exceptions\PaymentConfirmationInProgressException;
 use App\Http\Requests\OrderShowRequest;
 use App\Models\InventoryTransaction;
 use App\Models\Order;
+use App\Models\PaymentAttempt;
 use App\Models\User;
 use App\Policies\OrderPolicy;
 use App\Support\CancellationRestorationCalculator;
 use App\Support\OrderStatusTransitionCalculator;
+use App\Support\PaymentAggregateStatusResolver;
 use App\Support\RoleAbilityMap;
 use App\Support\RoleSetRules;
 use Carbon\CarbonImmutable;
@@ -26,23 +29,29 @@ final class OrderCancellationService
 {
     private const TRANSACTION_ATTEMPTS = 3;
 
+    private readonly PaymentAggregateStatusResolver $paymentStatusResolver;
+
     public function __construct(
         private readonly InventoryCancellationRestorationService $restorationService,
         private readonly RoleAbilityMap $roleAbilityMap,
         private readonly RoleSetRules $roleSetRules,
         private readonly OrderPolicy $orderPolicy,
-    ) {}
+        ?PaymentAggregateStatusResolver $paymentStatusResolver = null,
+    ) {
+        $this->paymentStatusResolver = $paymentStatusResolver ?? new PaymentAggregateStatusResolver;
+    }
 
     /**
      * Cancel an eligible Order and atomically restore all associated Inventory Sales Deductions
      * inside a single database transaction (up to {@see self::TRANSACTION_ATTEMPTS} deadlock retries).
      *
-     * Global lock ordering:
+     * Global lock ordering (BR-06):
      * 1. Target `orders` row (`FOR UPDATE`).
      * 2. Revalidate actor role grants, Customer ownership, and Order status eligibility.
-     * 3. Delegate to {@see InventoryCancellationRestorationService::restoreForOrder()} which locks
+     * 3. Target Order's `payment_attempts` rows (`ORDER BY id ASC FOR UPDATE`) — enforce BR-07 guards.
+     * 4. Delegate to {@see InventoryCancellationRestorationService::restoreForOrder()} which locks
      *    `inventory_transactions` (Sales Deductions ASC) -> `products` (ASC) -> `inventories` (ASC).
-     * 4. Update `orders.order_status`, `orders.cancelled_by`, `orders.cancellation_reason`, and `updated_at`.
+     * 5. Update `orders.order_status`, `orders.cancelled_by`, `orders.cancellation_reason`, and `updated_at`.
      *
      * @param  (Closure(list<InventoryTransaction>): void)|null  $afterRestored
      */
@@ -96,6 +105,44 @@ final class OrderCancellationService
             }
 
             $this->assertStatusEligibleForActor((string) $order->order_status, $isCustomer);
+
+            // T2: Lock all Payment Attempts for this Order in ascending ID order (BR-06, BR-07).
+            $lockedAttempts = PaymentAttempt::query()
+                ->whereRaw('payment_attempts.order_id = CAST(? AS UNSIGNED)', [$orderId])
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($lockedAttempts as $attempt) {
+                if ((string) $attempt->attempt_status === PaymentAttempt::STATUS_PENDING
+                    && $this->paymentStatusResolver->hasQualifyingSuccessConfirmation($attempt, $order)) {
+                    throw new PaymentConfirmationInProgressException(
+                        'This order cannot be cancelled while a confirmed payment is awaiting finalization.',
+                    );
+                }
+            }
+
+            $transitionedAnyPending = false;
+            foreach ($lockedAttempts as $attempt) {
+                if ((string) $attempt->attempt_status === PaymentAttempt::STATUS_PENDING) {
+                    // Any Pending attempt with a non-null success_confirmed_at reaching here is
+                    // guaranteed to be >= payment_deadline (non-qualifying per BR-09), so its
+                    // failure reason is `order_expired` while preserving the audit timestamp.
+                    $hasLateNonQualifyingConfirmation = $this->paymentStatusResolver->successConfirmedAtUtc($attempt) !== null;
+
+                    $attempt->attempt_status = PaymentAttempt::STATUS_FAILED;
+                    $attempt->failure_reason = $hasLateNonQualifyingConfirmation
+                        ? PaymentAttempt::FAILURE_ORDER_EXPIRED
+                        : PaymentAttempt::FAILURE_ORDER_CANCELLED;
+                    $attempt->save();
+                    $transitionedAnyPending = true;
+                }
+            }
+
+            if ($transitionedAnyPending
+                && (string) $order->payment_status !== PaymentAggregateStatusResolver::ORDER_PAYMENT_PAID) {
+                $order->payment_status = $this->paymentStatusResolver->resolveFromAttempts($lockedAttempts);
+            }
 
             $this->restorationService->restoreForOrder($order, $normalizedReason, $afterRestored);
 

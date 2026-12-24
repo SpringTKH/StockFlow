@@ -1,5 +1,6 @@
 <?php
 
+use App\Exceptions\InvalidSalesDeductionException;
 use App\Exceptions\OrderAlreadyCancelledException;
 use App\Exceptions\OrderCancellationNotAllowedException;
 use App\Exceptions\StockCapacityExceededException;
@@ -387,4 +388,55 @@ test('cancellation with zero Sales Deductions succeeds and mid-restoration failu
     $this->assertDatabaseHas('inventories', ['id' => $rollbackInventories[0]->getKey(), 'current_stock' => 10]);
     $this->assertDatabaseHas('inventories', ['id' => $rollbackInventories[1]->getKey(), 'current_stock' => 20]);
     expect(DB::table('inventory_transactions')->where('order_id', $rollbackOrder->getKey())->where('transaction_type', 'Cancellation Restoration')->count())->toBe(0);
+});
+
+test('cancelling an Order with OrderItems missing required Sales Deductions fails closed and leaves order and inventory untouched', function () {
+    $customer = createCancelSvcUser(['Customer']);
+    $admin = createCancelSvcUser(['Admin']);
+
+    // 1. Order with 1 OrderItem and 0 Sales Deductions fails closed
+    [$missingAllOrder, $missingAllInvs, , $missingAllDeductions] = createCancelSvcOrderFixture(
+        customer: $customer,
+        orderStatus: 'Pending',
+        paymentStatus: 'Paid',
+        deductionSpecs: [['stock' => 12, 'deducted' => 4]],
+    );
+    DB::table('inventory_transactions')->where('id', $missingAllDeductions[0]->getKey())->delete();
+
+    $orderBefore = (array) DB::table('orders')->where('id', $missingAllOrder->getKey())->first();
+
+    expect(fn () => app(OrderCancellationService::class)->cancel($admin, (string) $missingAllOrder->getKey(), 'Attempt cancel without deduction'))
+        ->toThrow(InvalidSalesDeductionException::class);
+
+    expect((array) DB::table('orders')->where('id', $missingAllOrder->getKey())->first())->toBe($orderBefore);
+    $this->assertDatabaseHas('inventories', ['id' => $missingAllInvs[0]->getKey(), 'current_stock' => 12]);
+    expect(DB::table('inventory_transactions')
+        ->where('order_id', $missingAllOrder->getKey())
+        ->where('transaction_type', 'Cancellation Restoration')
+        ->count())->toBe(0);
+
+    // 2. Multi-item Processing Order missing 1 of 2 Sales Deductions fails closed without mutating either inventory
+    [$partialOrder, $partialInvs, , $partialDeductions] = createCancelSvcOrderFixture(
+        customer: $customer,
+        orderStatus: 'Processing',
+        paymentStatus: 'Paid',
+        deductionSpecs: [
+            ['stock' => 20, 'deducted' => 5],
+            ['stock' => 30, 'deducted' => 7],
+        ],
+    );
+    DB::table('inventory_transactions')->where('id', $partialDeductions[1]->getKey())->delete();
+
+    $partialOrderBefore = (array) DB::table('orders')->where('id', $partialOrder->getKey())->first();
+
+    expect(fn () => app(OrderCancellationService::class)->cancel($admin, (string) $partialOrder->getKey(), 'Attempt cancel with partial deductions'))
+        ->toThrow(InvalidSalesDeductionException::class);
+
+    expect((array) DB::table('orders')->where('id', $partialOrder->getKey())->first())->toBe($partialOrderBefore);
+    $this->assertDatabaseHas('inventories', ['id' => $partialInvs[0]->getKey(), 'current_stock' => 20]);
+    $this->assertDatabaseHas('inventories', ['id' => $partialInvs[1]->getKey(), 'current_stock' => 30]);
+    expect(DB::table('inventory_transactions')
+        ->where('order_id', $partialOrder->getKey())
+        ->where('transaction_type', 'Cancellation Restoration')
+        ->count())->toBe(0);
 });

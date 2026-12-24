@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ApiError } from '../services/api/apiError';
 import { useAuth } from '../app/useAuth';
 
@@ -273,6 +273,10 @@ function LoginPage() {
             {isSubmitting ? 'Signing in...' : 'Sign in'}
           </button>
         </form>
+
+        <p className="auth-footer">
+          New customer? <Link to="/register">Create an account</Link>
+        </p>
       </section>
     </main>
   );

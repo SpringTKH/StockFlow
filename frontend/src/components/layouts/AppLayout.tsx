@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, matchPath, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../../app/useAuth';
 import {
+  CUSTOMER_ROUTE_ROLES,
   hasAnyEffectiveRole,
+  INVENTORY_ROUTE_ROLES,
   type CanonicalRole,
 } from '../../app/authorization';
 import { ApiError } from '../../services/api/apiError';
@@ -10,13 +12,54 @@ import { ApiError } from '../../services/api/apiError';
 type NavigationItem = {
   label: string;
   to: string;
+  end?: boolean;
   allowedRoles?: readonly CanonicalRole[];
 };
 
 const navigationItems: readonly NavigationItem[] = [
-  { label: 'Dashboard', to: '/' },
+  { label: 'Dashboard', to: '/', end: true },
   { label: 'Products', to: '/products' },
-  { label: 'Categories', to: '/categories' },
+  { label: 'Categories', to: '/categories', end: true },
+  {
+    label: 'Inventory',
+    to: '/inventory',
+    end: true,
+    allowedRoles: INVENTORY_ROUTE_ROLES.view,
+  },
+  {
+    label: 'Transactions',
+    to: '/inventory/transactions',
+    end: true,
+    allowedRoles: INVENTORY_ROUTE_ROLES.view,
+  },
+  {
+    label: 'Orders',
+    to: '/orders',
+    allowedRoles: INVENTORY_ROUTE_ROLES.view,
+  },
+  {
+    label: 'Cart',
+    to: '/cart',
+    end: true,
+    allowedRoles: CUSTOMER_ROUTE_ROLES.commerce,
+  },
+  {
+    label: 'Checkout',
+    to: '/checkout',
+    end: true,
+    allowedRoles: CUSTOMER_ROUTE_ROLES.commerce,
+  },
+  {
+    label: 'My Orders',
+    to: '/orders',
+    allowedRoles: CUSTOMER_ROUTE_ROLES.commerce,
+  },
+  {
+    label: 'Account & Addresses',
+    to: '/account',
+    end: true,
+    allowedRoles: CUSTOMER_ROUTE_ROLES.commerce,
+  },
 ];
 
 type AppLayoutProps = {
@@ -47,6 +90,21 @@ function AppLayout({ children }: AppLayoutProps) {
   const isProductPricingPage = Boolean(matchPath('/products/:productId/prices', location.pathname));
   const isProductDetailPage = !isProductCreatePage &&
     Boolean(matchPath('/products/:productId', location.pathname));
+  const isInventoryPage = location.pathname.startsWith('/inventory');
+  const isInventoryListPage = location.pathname === '/inventory';
+  const isInventoryTxPage = location.pathname === '/inventory/transactions';
+  const isInventoryDetailPage = !isInventoryTxPage &&
+    Boolean(matchPath('/inventory/:productId', location.pathname));
+  const isOrdersPage = location.pathname.startsWith('/orders');
+  const isOrderListPage = location.pathname === '/orders';
+  const isOrderDetailPage = Boolean(matchPath('/orders/:orderId', location.pathname));
+  const isStaffFulfilmentPage = Boolean(
+    matchPath('/staff/orders/:orderId/fulfilment', location.pathname),
+  );
+  const isAccountPage = location.pathname === '/account';
+  const isCartPage = location.pathname === '/cart';
+  const isCheckoutPage = location.pathname === '/checkout';
+
   const pageTitle = isUnauthorizedPage
     ? 'Access denied'
     : isCategoriesPage
@@ -57,7 +115,25 @@ function AppLayout({ children }: AppLayoutProps) {
           : isProductDetailPage
             ? 'Product Details'
             : 'Products'
-        : 'Dashboard';
+        : isInventoryPage
+          ? isInventoryTxPage
+            ? 'Transaction History'
+            : isInventoryDetailPage
+              ? 'Inventory Details'
+              : 'Inventory'
+          : isStaffFulfilmentPage
+            ? 'Order Fulfilment'
+            : isOrdersPage
+              ? isOrderDetailPage
+                ? 'Order Details'
+                : 'Orders'
+              : isAccountPage
+                ? 'Account & Addresses'
+                : isCartPage
+                  ? 'Shopping Cart'
+                  : isCheckoutPage
+                    ? 'Checkout'
+                    : 'Dashboard';
 
   useEffect(() => {
     if (!isMobileNavOpen) {
@@ -147,12 +223,12 @@ function AppLayout({ children }: AppLayoutProps) {
         <nav className="dashboard-navigation" aria-label="Primary navigation">
           {visibleNavigationItems.map((item) => (
             <NavLink
-              key={item.to}
+              key={`${item.to}-${item.label}`}
               className={({ isActive }) =>
                 `dashboard-navigation__link${isActive ? ' dashboard-navigation__link--active' : ''}`
               }
               to={item.to}
-              end={item.to !== '/products'}
+              end={item.end}
               onClick={() => {
                 if (isMobileNavOpen) {
                   closeMobileNavigation();
@@ -204,7 +280,7 @@ function AppLayout({ children }: AppLayoutProps) {
         <nav className="dashboard-breadcrumb" aria-label="Breadcrumb">
           <ol>
             <li>
-              {isUnauthorizedPage || isCategoriesPage || isProductsPage ? (
+              {location.pathname !== '/' ? (
                 <Link to="/">Home</Link>
               ) : (
                 <span aria-current="page">Home</span>
@@ -242,6 +318,59 @@ function AppLayout({ children }: AppLayoutProps) {
             {isProductDetailPage && (
               <li>
                 <span aria-current="page">Product Details</span>
+              </li>
+            )}
+            {isInventoryPage && (
+              <li>
+                {isInventoryListPage ? (
+                  <span aria-current="page">Inventory</span>
+                ) : (
+                  <Link to="/inventory">Inventory</Link>
+                )}
+              </li>
+            )}
+            {isInventoryTxPage && (
+              <li>
+                <span aria-current="page">Transactions</span>
+              </li>
+            )}
+            {isInventoryDetailPage && (
+              <li>
+                <span aria-current="page">Inventory Details</span>
+              </li>
+            )}
+            {(isOrdersPage || isStaffFulfilmentPage) && (
+              <li>
+                {isOrderListPage ? (
+                  <span aria-current="page">Orders</span>
+                ) : (
+                  <Link to="/orders">Orders</Link>
+                )}
+              </li>
+            )}
+            {isOrderDetailPage && (
+              <li>
+                <span aria-current="page">Order Details</span>
+              </li>
+            )}
+            {isStaffFulfilmentPage && (
+              <li>
+                <span aria-current="page">Fulfilment</span>
+              </li>
+            )}
+            {isAccountPage && (
+              <li>
+                <span aria-current="page">Account &amp; Addresses</span>
+              </li>
+            )}
+            {isCartPage && (
+              <li>
+                <span aria-current="page">Cart</span>
+              </li>
+            )}
+            {isCheckoutPage && (
+              <li>
+                <span aria-current="page">Checkout</span>
               </li>
             )}
             {isUnauthorizedPage && (

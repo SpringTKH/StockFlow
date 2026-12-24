@@ -634,3 +634,78 @@ test('stock capacity overflow and anomalous restoration data fail closed with sa
     $this->assertDatabaseHas('orders', ['id' => $badDirOrder->getKey(), 'order_status' => 'Pending']);
     $this->assertDatabaseHas('inventories', ['id' => $badDirInvs[0]->getKey(), 'current_stock' => 20]);
 });
+
+test('HTTP cancellation fails closed with 409 INVENTORY_RESTORATION_INVALID when OrderItems are missing required Sales Deductions', function () {
+    $customer = createCancelApiUser(['Customer']);
+    $admin = createCancelApiUser(['Admin']);
+
+    // 1. Order with OrderItem and zero Sales Deductions -> 409 INVENTORY_RESTORATION_INVALID
+    [$missingAllOrder, $missingAllInvs, , $missingAllDeductions] = createCancelApiOrderFixture(
+        customer: $customer,
+        orderStatus: 'Pending',
+        paymentStatus: 'Paid',
+        inventorySpecs: [['stock' => 18, 'deductions' => [4]]],
+    );
+    DB::table('inventory_transactions')->where('id', $missingAllDeductions[0]->getKey())->delete();
+
+    $this->actingAs($admin, 'sanctum')
+        ->postJson("/api/orders/{$missingAllOrder->getKey()}/cancel", [
+            'cancellation_reason' => 'Cancel order missing all sales deductions',
+        ])
+        ->assertStatus(409)
+        ->assertExactJson([
+            'error' => [
+                'code' => 'INVENTORY_RESTORATION_INVALID',
+                'message' => 'Order inventory restoration could not be completed due to invalid transaction state.',
+            ],
+        ]);
+
+    $this->assertDatabaseHas('orders', [
+        'id' => $missingAllOrder->getKey(),
+        'order_status' => 'Pending',
+        'cancelled_by' => null,
+        'cancellation_reason' => null,
+    ]);
+    $this->assertDatabaseHas('inventories', ['id' => $missingAllInvs[0]->getKey(), 'current_stock' => 18]);
+    expect(DB::table('inventory_transactions')
+        ->where('order_id', $missingAllOrder->getKey())
+        ->where('transaction_type', 'Cancellation Restoration')
+        ->count())->toBe(0);
+
+    // 2. Multi-item Order missing 1 of 2 Sales Deductions -> 409 INVENTORY_RESTORATION_INVALID, zero partial changes
+    [$partialOrder, $partialInvs, , $partialDeductions] = createCancelApiOrderFixture(
+        customer: $customer,
+        orderStatus: 'Processing',
+        paymentStatus: 'Paid',
+        inventorySpecs: [
+            ['stock' => 10, 'deductions' => [3]],
+            ['stock' => 25, 'deductions' => [5]],
+        ],
+    );
+    DB::table('inventory_transactions')->where('id', $partialDeductions[1]->getKey())->delete();
+
+    $this->actingAs($admin, 'sanctum')
+        ->postJson("/api/orders/{$partialOrder->getKey()}/cancel", [
+            'cancellation_reason' => 'Cancel order missing second sales deduction',
+        ])
+        ->assertStatus(409)
+        ->assertExactJson([
+            'error' => [
+                'code' => 'INVENTORY_RESTORATION_INVALID',
+                'message' => 'Order inventory restoration could not be completed due to invalid transaction state.',
+            ],
+        ]);
+
+    $this->assertDatabaseHas('orders', [
+        'id' => $partialOrder->getKey(),
+        'order_status' => 'Processing',
+        'cancelled_by' => null,
+        'cancellation_reason' => null,
+    ]);
+    $this->assertDatabaseHas('inventories', ['id' => $partialInvs[0]->getKey(), 'current_stock' => 10]);
+    $this->assertDatabaseHas('inventories', ['id' => $partialInvs[1]->getKey(), 'current_stock' => 25]);
+    expect(DB::table('inventory_transactions')
+        ->where('order_id', $partialOrder->getKey())
+        ->where('transaction_type', 'Cancellation Restoration')
+        ->count())->toBe(0);
+});

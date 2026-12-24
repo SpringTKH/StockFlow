@@ -18,4 +18,12 @@ class UserPolicy
             'user.roles.replace',
         );
     }
+
+    public function updateOwnAccountCountry(User $actor): bool
+    {
+        return $this->roleAbilityMap->allows(
+            $actor->roles()->pluck('role_name')->all(),
+            'account_country.update_own',
+        );
+    }
 }

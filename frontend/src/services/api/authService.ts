@@ -4,6 +4,10 @@ import type {
   LoginRequest,
   LoginResponse,
   LogoutResponse,
+  RegisterRequest,
+  RegisterResponse,
+  UpdateAccountCountryRequest,
+  UpdateAccountCountryResponse,
 } from './authTypes';
 
 export const authService = {
@@ -12,11 +16,24 @@ export const authService = {
     return apiClient.post<LoginResponse>('/login', body);
   },
 
+  register(payload: RegisterRequest): Promise<RegisterResponse> {
+    return apiClient.post<RegisterResponse>('/register', payload);
+  },
+
   logout(): Promise<LogoutResponse> {
     return apiClient.post<LogoutResponse>('/logout');
   },
 
   getCurrentUser(): Promise<CurrentUserResponse> {
     return apiClient.get<CurrentUserResponse>('/me');
+  },
+
+  updateAccountCountry(
+    payload: UpdateAccountCountryRequest,
+  ): Promise<UpdateAccountCountryResponse> {
+    return apiClient.patch<UpdateAccountCountryResponse>(
+      '/me/account-country',
+      payload,
+    );
   },
 };

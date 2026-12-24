@@ -7,7 +7,7 @@ import {
 } from 'react';
 import { ApiError } from '../services/api/apiError';
 import { authService } from '../services/api/authService';
-import type { AuthUser } from '../services/api/authTypes';
+import type { AuthUser, RegisterRequest } from '../services/api/authTypes';
 import { AuthContext } from './authContextValue';
 import type { AuthContextValue, AuthStatus } from './authContextValue';
 
@@ -69,6 +69,41 @@ export function AuthProvider({ children }: AuthProviderProps) {
     [],
   );
 
+  const register = useCallback(
+    async (payload: RegisterRequest): Promise<void> => {
+      setAuthenticationError(null);
+
+      try {
+        const registerResponse = await authService.register(payload);
+        try {
+          const current = await authService.getCurrentUser();
+          setUser(current.data);
+          setStatus('authenticated');
+          setAuthenticationError(null);
+        } catch (error) {
+          if (isUnauthenticated(error)) {
+            setUser(null);
+            setStatus('unauthenticated');
+            setAuthenticationError(null);
+            return;
+          }
+          // Fall back to the freshly registered Customer profile if /me hit a transient issue.
+          if (registerResponse?.data) {
+            setUser(registerResponse.data);
+            setStatus('authenticated');
+            setAuthenticationError(null);
+            return;
+          }
+          throw error;
+        }
+      } catch (error) {
+        setAuthenticationError(asError(error));
+        throw error;
+      }
+    },
+    [],
+  );
+
   /**
    * Retains local auth state on failure because the server session may remain active.
    */
@@ -110,6 +145,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       isAuthenticated: status === 'authenticated',
       authenticationError,
       login,
+      register,
       logout,
       refreshUser,
       hasRole,
@@ -120,6 +156,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       status,
       authenticationError,
       login,
+      register,
       logout,
       refreshUser,
       hasRole,

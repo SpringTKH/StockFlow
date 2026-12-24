@@ -49,4 +49,14 @@ class Order extends Model
     {
         return $this->hasMany(InventoryTransaction::class);
     }
+
+    public function checkoutIdempotencies(): HasMany
+    {
+        return $this->hasMany(CheckoutIdempotency::class);
+    }
+
+    public function paymentAttempts(): HasMany
+    {
+        return $this->hasMany(PaymentAttempt::class);
+    }
 }

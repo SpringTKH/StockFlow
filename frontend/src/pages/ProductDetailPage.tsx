@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { getEffectiveRoles } from '../app/authorization';
 import { getProductVisibility } from '../app/productVisibility';
 import { useAuth } from '../app/useAuth';
 import ProductPriceAvailability from '../components/ProductPriceAvailability';
 import AppLayout from '../components/layouts/AppLayout';
 import PublicLayout from '../components/layouts/PublicLayout';
 import { ApiError } from '../services/api/apiError';
+import { cartService } from '../services/api/cartService';
 import { getProduct } from '../services/api/productService';
 import type { Product, ProductResponse } from '../services/api/productTypes';
 
@@ -45,8 +47,20 @@ function ProductDetailPage() {
     canViewProductPrices,
     customerCurrency,
   } = getProductVisibility(status, user);
+  const effectiveRoles = getEffectiveRoles(user?.roles);
+  const isCustomer =
+    status === 'authenticated' &&
+    effectiveRoles.length === 1 &&
+    effectiveRoles[0] === 'Customer';
   const [retryCount, setRetryCount] = useState(0);
   const [result, setResult] = useState<{ key: string; state: DetailState } | null>(null);
+  const [cartQty, setCartQty] = useState('1');
+  const [isAddingToCart, setIsAddingToCart] = useState(false);
+  const [cartFeedback, setCartFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const addLock = useRef(false);
   const requestRef = useRef<ProductRequest | null>(null);
   const requestKey = JSON.stringify([contextKey, productId, retryCount]);
 
@@ -154,6 +168,88 @@ function ProductDetailPage() {
               canViewProductPrices={canViewProductPrices}
               canManageProducts={canManageProducts}
             />
+            {isCustomer && (
+              <div className="product-cart-bar">
+                <div className="payment-controls">
+                  <div className="form-field">
+                    <label htmlFor="product-cart-qty">Quantity</label>
+                    <input
+                      id="product-cart-qty"
+                      type="number"
+                      min={1}
+                      max={999}
+                      step={1}
+                      value={cartQty}
+                      onChange={(event) => {
+                        setCartQty(event.target.value);
+                        setCartFeedback(null);
+                      }}
+                    />
+                  </div>
+                  <button
+                    className="button button--primary"
+                    type="button"
+                    disabled={isAddingToCart}
+                    onClick={() => {
+                      if (addLock.current) {
+                        return;
+                      }
+                      const parsed = Number(cartQty.trim());
+                      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 999) {
+                        setCartFeedback({
+                          type: 'error',
+                          message: 'Enter a whole quantity between 1 and 999.',
+                        });
+                        return;
+                      }
+                      addLock.current = true;
+                      setIsAddingToCart(true);
+                      setCartFeedback(null);
+                      void cartService
+                        .addItem(String(detail.product.id), parsed)
+                        .then(
+                          () => {
+                            setCartFeedback({
+                              type: 'success',
+                              message: 'Added to your cart.',
+                            });
+                          },
+                          (error: unknown) => {
+                            setCartFeedback({
+                              type: 'error',
+                              message:
+                                error instanceof ApiError
+                                  ? error.message
+                                  : 'Could not add this product to your cart.',
+                            });
+                          },
+                        )
+                        .finally(() => {
+                          addLock.current = false;
+                          setIsAddingToCart(false);
+                        });
+                    }}
+                  >
+                    {isAddingToCart ? 'Adding...' : 'Add to Cart'}
+                  </button>
+                  <Link className="button button--secondary" to="/cart">
+                    View Cart
+                  </Link>
+                </div>
+                {cartFeedback && (
+                  <p
+                    className={
+                      cartFeedback.type === 'error'
+                        ? 'form-message form-message--error'
+                        : 'category-feedback'
+                    }
+                    role={cartFeedback.type === 'error' ? 'alert' : 'status'}
+                  >
+                    {cartFeedback.message}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </article>
       )}

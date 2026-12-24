@@ -7,6 +7,7 @@ use App\Models\Category;
 use App\Models\Inventory;
 use App\Models\InventoryTransaction;
 use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\InventoryCancellationRestorationService;
@@ -294,4 +295,82 @@ test('restoration service refuses to execute outside an active database transact
     } finally {
         DB::beginTransaction();
     }
+});
+
+test('orders with OrderItems missing complete Sales Deductions fail closed without mutating inventory or creating partial restorations', function () {
+    // 1. Order with an OrderItem and zero Sales Deductions fails closed
+    $orderNoDeductions = createRestorationServiceTestOrder();
+    [$productA, $inventoryA] = createRestorationServiceTestProductAndInventory(10);
+
+    $itemA = new OrderItem;
+    $itemA->order_id = $orderNoDeductions->getKey();
+    $itemA->product_id = $productA->getKey();
+    $itemA->quantity = 3;
+    $itemA->product_name_snapshot = $productA->name;
+    $itemA->sku_snapshot = $productA->sku;
+    $itemA->unit_price_snapshot = '20.00';
+    $itemA->currency_code = 'MYR';
+    $itemA->save();
+
+    $txCountBefore = DB::table('inventory_transactions')->count();
+
+    expect(fn () => app(InventoryCancellationRestorationService::class)->restoreForOrder($orderNoDeductions, 'Missing all deductions'))
+        ->toThrow(InvalidSalesDeductionException::class);
+
+    $this->assertDatabaseHas('inventories', ['id' => $inventoryA->getKey(), 'current_stock' => 10]);
+    expect(DB::table('inventory_transactions')->count())->toBe($txCountBefore);
+
+    // 2. Multi-item order where only Product B has a Sales Deduction and Product C is missing fails closed
+    $orderPartial = createRestorationServiceTestOrder();
+    [$productB, $inventoryB] = createRestorationServiceTestProductAndInventory(15);
+    [$productC, $inventoryC] = createRestorationServiceTestProductAndInventory(25);
+
+    foreach ([[$productB, 4], [$productC, 6]] as [$product, $qty]) {
+        $item = new OrderItem;
+        $item->order_id = $orderPartial->getKey();
+        $item->product_id = $product->getKey();
+        $item->quantity = $qty;
+        $item->product_name_snapshot = $product->name;
+        $item->sku_snapshot = $product->sku;
+        $item->unit_price_snapshot = '20.00';
+        $item->currency_code = 'MYR';
+        $item->save();
+    }
+
+    createSalesDeductionFixture($orderPartial, $inventoryB, 4);
+
+    expect(fn () => app(InventoryCancellationRestorationService::class)->restoreForOrder($orderPartial, 'Missing second item deduction'))
+        ->toThrow(InvalidSalesDeductionException::class);
+
+    $this->assertDatabaseHas('inventories', ['id' => $inventoryB->getKey(), 'current_stock' => 15]);
+    $this->assertDatabaseHas('inventories', ['id' => $inventoryC->getKey(), 'current_stock' => 25]);
+    expect(DB::table('inventory_transactions')
+        ->where('order_id', $orderPartial->getKey())
+        ->where('transaction_type', 'Cancellation Restoration')
+        ->count())->toBe(0);
+
+    // 3. OrderItem quantity mismatch against Sales Deduction quantity fails closed
+    $orderQtyMismatch = createRestorationServiceTestOrder();
+    [$productD, $inventoryD] = createRestorationServiceTestProductAndInventory(30);
+
+    $itemD = new OrderItem;
+    $itemD->order_id = $orderQtyMismatch->getKey();
+    $itemD->product_id = $productD->getKey();
+    $itemD->quantity = 5;
+    $itemD->product_name_snapshot = $productD->name;
+    $itemD->sku_snapshot = $productD->sku;
+    $itemD->unit_price_snapshot = '20.00';
+    $itemD->currency_code = 'MYR';
+    $itemD->save();
+
+    createSalesDeductionFixture($orderQtyMismatch, $inventoryD, 3);
+
+    expect(fn () => app(InventoryCancellationRestorationService::class)->restoreForOrder($orderQtyMismatch, 'Mismatched deduction qty'))
+        ->toThrow(InvalidSalesDeductionException::class);
+
+    $this->assertDatabaseHas('inventories', ['id' => $inventoryD->getKey(), 'current_stock' => 30]);
+    expect(DB::table('inventory_transactions')
+        ->where('order_id', $orderQtyMismatch->getKey())
+        ->where('transaction_type', 'Cancellation Restoration')
+        ->count())->toBe(0);
 });

@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\InventoryTransactionHistoryRequest;
 use App\Http\Requests\ReverseInventoryTransactionRequest;
+use App\Http\Requests\StockAdjustmentRequest;
+use App\Http\Requests\StockMovementRequest;
 use App\Http\Resources\InventoryResource;
 use App\Http\Resources\InventoryTransactionResource;
 use App\Http\Responses\ApiErrorResponse;
@@ -11,7 +13,9 @@ use App\Models\Inventory;
 use App\Models\InventoryTransaction;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\InventoryMovementService;
 use App\Services\ManualReversalService;
+use App\Services\StockAdjustmentService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -126,6 +130,75 @@ class InventoryController extends Controller
                 'last_page' => $paginator->lastPage(),
             ],
         ]);
+    }
+
+    public function adjust(
+        StockAdjustmentRequest $request,
+        StockAdjustmentService $stockAdjustmentService,
+    ): JsonResponse {
+        /** @var User $actor */
+        $actor = $request->user();
+
+        $result = $stockAdjustmentService->adjust(
+            $actor,
+            $request->productId(),
+            (int) $request->validated('quantity'),
+            (string) $request->validated('reason'),
+            (string) $request->validated('idempotency_key'),
+        );
+
+        return response()->json([
+            'data' => [
+                'inventory' => (new InventoryResource($result->inventory))->resolve($request),
+                'transaction' => (new InventoryTransactionResource($result->transaction))->resolve($request),
+            ],
+        ], $result->replayed ? 200 : 201);
+    }
+
+    public function stockIn(
+        StockMovementRequest $request,
+        InventoryMovementService $inventoryMovementService,
+    ): JsonResponse {
+        /** @var User $actor */
+        $actor = $request->user();
+
+        $result = $inventoryMovementService->stockIn(
+            $actor,
+            $request->productId(),
+            (int) $request->validated('quantity'),
+            (string) $request->validated('reason'),
+            (string) $request->validated('idempotency_key'),
+        );
+
+        return response()->json([
+            'data' => [
+                'inventory' => (new InventoryResource($result->inventory))->resolve($request),
+                'transaction' => (new InventoryTransactionResource($result->transaction))->resolve($request),
+            ],
+        ], $result->replayed ? 200 : 201);
+    }
+
+    public function stockOut(
+        StockMovementRequest $request,
+        InventoryMovementService $inventoryMovementService,
+    ): JsonResponse {
+        /** @var User $actor */
+        $actor = $request->user();
+
+        $result = $inventoryMovementService->stockOut(
+            $actor,
+            $request->productId(),
+            (int) $request->validated('quantity'),
+            (string) $request->validated('reason'),
+            (string) $request->validated('idempotency_key'),
+        );
+
+        return response()->json([
+            'data' => [
+                'inventory' => (new InventoryResource($result->inventory))->resolve($request),
+                'transaction' => (new InventoryTransactionResource($result->transaction))->resolve($request),
+            ],
+        ], $result->replayed ? 200 : 201);
     }
 
     public function reverse(

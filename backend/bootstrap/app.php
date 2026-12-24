@@ -1,26 +1,41 @@
 <?php
 
+use App\Exceptions\AddressCountryMismatchException;
+use App\Exceptions\CartItemIneligibleException;
 use App\Exceptions\CategoryNameConflictException;
+use App\Exceptions\CheckoutPriceChangedException;
+use App\Exceptions\DefaultAddressRequiredException;
+use App\Exceptions\EmptyCartException;
 use App\Exceptions\IdempotencyConflictException;
 use App\Exceptions\InsufficientStockException;
 use App\Exceptions\InvalidOrderStatusTransitionException;
 use App\Exceptions\InvalidSalesDeductionException;
+use App\Exceptions\MissingPriceVersionException;
 use App\Exceptions\OrderAlreadyCancelledException;
 use App\Exceptions\OrderCancellationNotAllowedException;
+use App\Exceptions\OrderNotPayableException;
+use App\Exceptions\OrderPaymentExpiredException;
 use App\Exceptions\OrderPaymentNotPaidException;
+use App\Exceptions\PaymentAttemptFinalizedException;
+use App\Exceptions\PaymentConfirmationInProgressException;
+use App\Exceptions\PendingPaymentExistsException;
 use App\Exceptions\ProductPriceConflictException;
 use App\Exceptions\ProductReactivationConflictException;
 use App\Exceptions\ProductSkuConflictException;
+use App\Exceptions\ProductUnavailableException;
 use App\Exceptions\ReversalNotAllowedException;
 use App\Exceptions\SalesDeductionAlreadyRestoredException;
 use App\Exceptions\StockCapacityExceededException;
 use App\Exceptions\TransactionAlreadyReversedException;
 use App\Http\Responses\ApiErrorResponse;
+use App\Models\CartItem;
 use App\Models\Category;
 use App\Models\Inventory;
 use App\Models\InventoryTransaction;
 use App\Models\Order;
+use App\Models\PaymentAttempt;
 use App\Models\Product;
+use App\Models\SavedAddress;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -68,6 +83,15 @@ return Application::configure(basePath: dirname(__DIR__))
                 );
             }
 
+            if ($exception instanceof MissingPriceVersionException) {
+                return ApiErrorResponse::make(
+                    'VALIDATION_ERROR',
+                    'The request is invalid.',
+                    422,
+                    ['price_versions' => [$exception->getMessage()]],
+                );
+            }
+
             if ($exception instanceof AuthenticationException) {
                 return ApiErrorResponse::make('UNAUTHENTICATED', 'Authentication required.', 401);
             }
@@ -83,6 +107,9 @@ return Application::configure(basePath: dirname(__DIR__))
                     Inventory::class => 'The requested inventory record was not found.',
                     InventoryTransaction::class => 'The requested inventory transaction was not found.',
                     Order::class => 'The requested order was not found.',
+                    PaymentAttempt::class => 'The requested payment attempt was not found.',
+                    SavedAddress::class => 'The requested saved address was not found.',
+                    CartItem::class => 'The requested cart item was not found.',
                     default => 'The requested user was not found.',
                 };
 
@@ -193,6 +220,50 @@ return Application::configure(basePath: dirname(__DIR__))
                 );
             }
 
+            if ($exception instanceof OrderNotPayableException) {
+                return ApiErrorResponse::make(
+                    'ORDER_NOT_PAYABLE',
+                    $exception->getMessage() !== ''
+                        ? $exception->getMessage()
+                        : 'This order cannot accept payment.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof OrderPaymentExpiredException) {
+                return ApiErrorResponse::make(
+                    'ORDER_PAYMENT_EXPIRED',
+                    'The 24-hour payment window for this order has expired.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof PendingPaymentExistsException) {
+                return ApiErrorResponse::make(
+                    'PENDING_PAYMENT_EXISTS',
+                    'A pending payment attempt already exists for this order.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof PaymentAttemptFinalizedException) {
+                return ApiErrorResponse::make(
+                    'PAYMENT_ATTEMPT_FINALIZED',
+                    $exception->getMessage() !== ''
+                        ? $exception->getMessage()
+                        : 'This payment attempt has already been finalized.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof PaymentConfirmationInProgressException) {
+                return ApiErrorResponse::make(
+                    'PAYMENT_CONFIRMATION_IN_PROGRESS',
+                    'This order cannot be cancelled while a confirmed payment is awaiting finalization.',
+                    409,
+                );
+            }
+
             if ($exception instanceof SalesDeductionAlreadyRestoredException) {
                 return ApiErrorResponse::make(
                     'INVENTORY_RESTORATION_CONFLICT',
@@ -207,6 +278,61 @@ return Application::configure(basePath: dirname(__DIR__))
                     'Order inventory restoration could not be completed due to invalid transaction state.',
                     409,
                 );
+            }
+
+            if ($exception instanceof AddressCountryMismatchException) {
+                return ApiErrorResponse::make(
+                    'ADDRESS_COUNTRY_MISMATCH',
+                    $exception->getMessage() !== ''
+                        ? $exception->getMessage()
+                        : 'The saved address country does not match your account country.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof DefaultAddressRequiredException) {
+                return ApiErrorResponse::make(
+                    'DEFAULT_ADDRESS_REQUIRED',
+                    $exception->getMessage() !== ''
+                        ? $exception->getMessage()
+                        : 'Cannot delete the default saved address. Designate another default address first.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof ProductUnavailableException) {
+                return ApiErrorResponse::make(
+                    'PRODUCT_UNAVAILABLE',
+                    $exception->getMessage() !== ''
+                        ? $exception->getMessage()
+                        : 'This product is currently unavailable.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof EmptyCartException) {
+                return ApiErrorResponse::make(
+                    'EMPTY_CART',
+                    $exception->getMessage() !== ''
+                        ? $exception->getMessage()
+                        : 'Your cart is empty.',
+                    409,
+                );
+            }
+
+            if ($exception instanceof CartItemIneligibleException) {
+                return ApiErrorResponse::make(
+                    'CART_ITEM_INELIGIBLE',
+                    $exception->getMessage(),
+                    409,
+                    details: $exception->ineligibleItems !== []
+                        ? ['ineligible_items' => $exception->ineligibleItems]
+                        : [],
+                );
+            }
+
+            if ($exception instanceof CheckoutPriceChangedException) {
+                return response()->json($exception->toResponsePayload(), 409);
             }
 
             if ($exception instanceof DomainException) {
@@ -239,9 +365,13 @@ return Application::configure(basePath: dirname(__DIR__))
                                     ? 'The requested inventory transaction was not found.'
                                     : ($request->is('api/inventory/*')
                                         ? 'The requested inventory record was not found.'
-                                        : ($request->is('api/orders/*')
+                                        : ($request->is('api/orders/*') || $request->is('api/staff/orders/*')
                                             ? 'The requested order was not found.'
-                                            : 'The requested user was not found.')))),
+                                            : ($request->is('api/saved-addresses/*')
+                                                ? 'The requested saved address was not found.'
+                                                : ($request->is('api/cart/*')
+                                                    ? 'The requested cart item was not found.'
+                                                    : 'The requested user was not found.')))))),
                         404,
                     ),
                     409 => ApiErrorResponse::make(

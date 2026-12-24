@@ -2,14 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\CheckoutRequest;
 use App\Http\Requests\OrderCancellationRequest;
 use App\Http\Requests\OrderIndexRequest;
 use App\Http\Requests\OrderShowRequest;
 use App\Http\Requests\OrderStatusTransitionRequest;
 use App\Http\Resources\OrderResource;
+use App\Http\Resources\StaffOrderFulfilmentResource;
 use App\Http\Responses\ApiErrorResponse;
 use App\Models\Order;
 use App\Models\User;
+use App\Services\CheckoutService;
 use App\Services\OrderCancellationService;
 use App\Services\OrderStatusTransitionService;
 use App\Support\RoleSetRules;
@@ -109,6 +112,48 @@ class OrderController extends Controller
         }
 
         return (new OrderResource($order, $effectiveRoles, includeDetails: true))->response();
+    }
+
+    public function fulfilment(OrderShowRequest $request): JsonResponse
+    {
+        $order = Order::query()
+            ->with([
+                'items' => static function (HasMany $itemsQuery): void {
+                    $itemsQuery->orderBy('id');
+                },
+                'addressSnapshot',
+            ])
+            ->whereRaw('orders.id = CAST(? AS UNSIGNED)', [$request->orderId()])
+            ->first();
+
+        if (! $order) {
+            return $this->orderNotFound();
+        }
+
+        return (new StaffOrderFulfilmentResource($order))->response();
+    }
+
+    public function checkout(
+        CheckoutRequest $request,
+        CheckoutService $checkoutService,
+        RoleSetRules $roleSetRules,
+    ): JsonResponse {
+        /** @var User $customer */
+        $customer = $request->user();
+        $effectiveRoles = $roleSetRules->effectiveRoleNames(
+            $customer->roles()->pluck('role_name')->all(),
+        );
+
+        $result = $checkoutService->checkout(
+            customer: $customer,
+            idempotencyKey: $request->idempotencyKey(),
+            shippingAddressId: $request->shippingAddressId(),
+            priceVersions: $request->priceVersions(),
+        );
+
+        return (new OrderResource($result->order, $effectiveRoles, includeDetails: true))
+            ->response()
+            ->setStatusCode($result->replayed ? 200 : 201);
     }
 
     public function updateStatus(

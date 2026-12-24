@@ -7,6 +7,7 @@ use App\Exceptions\SalesDeductionAlreadyRestoredException;
 use App\Models\Inventory;
 use App\Models\InventoryTransaction;
 use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\Product;
 use App\Support\CancellationRestorationCalculation;
 use App\Support\CancellationRestorationCalculator;
@@ -56,6 +57,25 @@ final class InventoryCancellationRestorationService
 
         $orderId = (string) ($order->getAttributes()[$order->getKeyName()] ?? $order->getKey());
 
+        // Unlocked read of immutable order_items belonging to the already-locked Order row.
+        // Every OrderItem in StockFlow represents an inventory-tracked product that requires
+        // complete matching Sales Deduction coverage before cancellation can proceed.
+        $orderItems = OrderItem::query()
+            ->whereRaw('order_items.order_id = CAST(? AS UNSIGNED)', [$orderId])
+            ->orderBy('id')
+            ->get();
+
+        $requiredQtyByProductId = [];
+        foreach ($orderItems as $orderItem) {
+            $itemProductId = $orderItem->getAttributes()['product_id'] ?? $orderItem->product_id;
+            if ($itemProductId === null) {
+                throw new InvalidSalesDeductionException('An order item is missing its product reference.');
+            }
+
+            $pidStr = (string) $itemProductId;
+            $requiredQtyByProductId[$pidStr] = ($requiredQtyByProductId[$pidStr] ?? 0) + (int) $orderItem->quantity;
+        }
+
         $deductions = InventoryTransaction::query()
             ->whereRaw('inventory_transactions.order_id = CAST(? AS UNSIGNED)', [$orderId])
             ->where('transaction_type', CancellationRestorationCalculator::TRANSACTION_TYPE_SALES_DEDUCTION)
@@ -64,6 +84,12 @@ final class InventoryCancellationRestorationService
             ->get();
 
         if ($deductions->isEmpty()) {
+            if ($requiredQtyByProductId !== []) {
+                throw new InvalidSalesDeductionException(
+                    'Order has items requiring inventory restoration, but no Sales Deduction transactions were found.',
+                );
+            }
+
             return [];
         }
 
@@ -133,6 +159,7 @@ final class InventoryCancellationRestorationService
         }
 
         $currentStockByInventoryId = [];
+        $productIdByInventoryId = [];
         foreach ($lockedInventories as $invId => $inventory) {
             $invProductId = (string) ($inventory->getAttributes()['product_id'] ?? $inventory->product_id);
             if (! $lockedProducts->has($invProductId)) {
@@ -140,6 +167,7 @@ final class InventoryCancellationRestorationService
             }
 
             $currentStockByInventoryId[$invId] = $inventory->current_stock;
+            $productIdByInventoryId[$invId] = $invProductId;
         }
 
         $deductionInputs = [];
@@ -165,6 +193,30 @@ final class InventoryCancellationRestorationService
             currentStockByInventoryId: $currentStockByInventoryId,
             reason: $normalizedReason,
         );
+
+        // Fail closed if the Order has OrderItems whose products/quantities are not completely
+        // covered by matching Sales Deduction transactions (before mutating any Inventory or inserting rows).
+        if ($requiredQtyByProductId !== []) {
+            $deductedQtyByProductId = [];
+            foreach ($calculations as $calculation) {
+                $pidStr = $productIdByInventoryId[$calculation->inventoryId];
+                $deductedQtyByProductId[$pidStr] = ($deductedQtyByProductId[$pidStr] ?? 0) + $calculation->quantity;
+            }
+
+            if (count($deductedQtyByProductId) !== count($requiredQtyByProductId)) {
+                throw new InvalidSalesDeductionException(
+                    'Order items do not have complete matching Sales Deduction transactions for inventory restoration.',
+                );
+            }
+
+            foreach ($requiredQtyByProductId as $pidStr => $requiredQty) {
+                if (($deductedQtyByProductId[$pidStr] ?? null) !== $requiredQty) {
+                    throw new InvalidSalesDeductionException(
+                        'Order items do not have complete matching Sales Deduction transactions for inventory restoration.',
+                    );
+                }
+            }
+        }
 
         // Compute final accumulated stock per Inventory and update in ascending ID order.
         $finalStockByInventoryId = [];

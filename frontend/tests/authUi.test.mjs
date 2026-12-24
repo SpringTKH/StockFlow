@@ -394,6 +394,9 @@ test('dashboard layout renders the protected outlet and only implemented navigat
       ['Dashboard', '/'],
       ['Products', '/products'],
       ['Categories', '/categories'],
+      ['Inventory', '/inventory'],
+      ['Transactions', '/inventory/transactions'],
+      ['Orders', '/orders'],
     ],
   );
   assert.equal(links[0].getAttribute('aria-current'), 'page');

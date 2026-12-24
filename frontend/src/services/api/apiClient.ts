@@ -40,14 +40,14 @@ function parseRetryAfterSeconds(headerValue: string | null): number | undefined 
 }
 
 function headersFor(
-  hasBody: boolean,
+  hasJsonBody: boolean,
   headers?: HeadersInit,
   xsrfToken?: string,
 ): Headers {
   const headersObject = new Headers(headers);
   headersObject.set('Accept', 'application/json');
 
-  if (hasBody) {
+  if (hasJsonBody) {
     headersObject.set('Content-Type', 'application/json');
   }
 
@@ -65,7 +65,8 @@ function isStateChangingMethod(method: string): boolean {
 async function sendRequest(
   method: string,
   url: string,
-  serializedBody: string | undefined,
+  serializedBody: BodyInit | undefined,
+  isJsonBody: boolean,
   headers: HeadersInit | undefined,
   requestOptions: Omit<RequestInit, 'body' | 'headers'>,
   xsrfToken: string | undefined,
@@ -75,7 +76,7 @@ async function sendRequest(
       ...requestOptions,
       method,
       credentials: 'include',
-      headers: headersFor(serializedBody !== undefined, headers, xsrfToken),
+      headers: headersFor(isJsonBody, headers, xsrfToken),
       body: serializedBody,
     });
   } catch (error) {
@@ -101,7 +102,10 @@ async function request<T>(
   const { body, headers, ...requestOptions } = options;
   const stateChanging = isStateChangingMethod(method);
   const url = normalizeUrl(path);
-  const serializedBody = body === undefined ? undefined : JSON.stringify(body);
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  const isJsonBody = body !== undefined && !isFormData;
+  const serializedBody: BodyInit | undefined =
+    body === undefined ? undefined : isFormData ? body : JSON.stringify(body);
   let xsrfToken: string | undefined;
 
   if (stateChanging) {
@@ -113,6 +117,7 @@ async function request<T>(
     method,
     url,
     serializedBody,
+    isJsonBody,
     headers,
     requestOptions,
     xsrfToken,
@@ -125,6 +130,7 @@ async function request<T>(
       method,
       url,
       serializedBody,
+      isJsonBody,
       headers,
       requestOptions,
       xsrfToken,

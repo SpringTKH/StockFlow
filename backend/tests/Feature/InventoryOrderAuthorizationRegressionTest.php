@@ -151,26 +151,35 @@ function createAuthRegressionOrder(
     return ['order' => $order, 'salesDeduction' => $salesDeduction];
 }
 
-test('service-level StockAdjustmentService is not exposed through any production HTTP route', function (array $roles) {
+test('production stock adjustment HTTP route enforces Admin and Manager authorization and rejects Staff, Viewer, and Customer', function (array $roles, bool $allowed) {
     $actor = createAuthRegressionUser($roles);
     ['product' => $product, 'inventory' => $inventory] = createAuthRegressionProductAndInventory(initialStock: 15);
 
     $response = $this->actingAs($actor, 'sanctum')
         ->postJson("/api/inventory/{$product->getKey()}/adjustments", [
             'quantity' => 5,
-            'reason' => 'Attempt direct HTTP stock adjustment',
-            'idempotency_key' => 'unexposed-route-'.Str::uuid(),
+            'reason' => 'Production HTTP stock adjustment authorization check',
+            'idempotency_key' => 'prod-adj-auth-'.Str::uuid(),
         ]);
 
-    expect($response->getStatusCode())->toBeIn([404, 405]);
-    $this->assertDatabaseHas('inventories', ['id' => $inventory->getKey(), 'current_stock' => 15]);
-    expect(InventoryTransaction::query()->where('inventory_id', $inventory->getKey())->count())->toBe(0);
+    if ($allowed) {
+        $response->assertCreated()
+            ->assertJsonPath('data.inventory.current_stock', 20)
+            ->assertJsonPath('data.transaction.transaction_type', 'Stock Adjustment');
+        $this->assertDatabaseHas('inventories', ['id' => $inventory->getKey(), 'current_stock' => 20]);
+        expect(InventoryTransaction::query()->where('inventory_id', $inventory->getKey())->count())->toBe(1);
+    } else {
+        $response->assertForbidden()
+            ->assertJsonPath('error.code', 'FORBIDDEN');
+        $this->assertDatabaseHas('inventories', ['id' => $inventory->getKey(), 'current_stock' => 15]);
+        expect(InventoryTransaction::query()->where('inventory_id', $inventory->getKey())->count())->toBe(0);
+    }
 })->with([
-    'Admin' => [['Admin']],
-    'Manager' => [['Manager']],
-    'Staff' => [['Staff']],
-    'Viewer' => [['Viewer']],
-    'Customer' => [['Customer']],
+    'Admin' => [['Admin'], true],
+    'Manager' => [['Manager'], true],
+    'Staff' => [['Staff'], false],
+    'Viewer' => [['Viewer'], false],
+    'Customer' => [['Customer'], false],
 ]);
 
 test('post-cancellation cross-module authorization and field visibility remain enforced across Customer, Viewer, Staff, and Admin', function () {

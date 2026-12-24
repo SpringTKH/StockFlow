@@ -17,6 +17,20 @@ export const INVENTORY_ROUTE_ROLES = {
   view: ['Admin', 'Manager', 'Staff', 'Viewer'],
   stockInOut: ['Admin', 'Manager', 'Staff'],
   stockAdjustment: ['Admin', 'Manager'],
+  manualReversal: ['Admin', 'Manager'],
+} as const satisfies Record<string, readonly CanonicalRole[]>;
+
+export const ORDER_ROUTE_ROLES = {
+  view: ['Admin', 'Manager', 'Staff', 'Viewer', 'Customer'],
+  advanceStatus: ['Admin', 'Manager'],
+  cancel: ['Admin', 'Manager', 'Staff', 'Customer'],
+  staffFulfilment: ['Admin', 'Manager', 'Staff'],
+  viewPayments: ['Admin', 'Manager', 'Staff', 'Customer'],
+  processPayments: ['Customer'],
+} as const satisfies Record<string, readonly CanonicalRole[]>;
+
+export const CUSTOMER_ROUTE_ROLES = {
+  commerce: ['Customer'],
 } as const satisfies Record<string, readonly CanonicalRole[]>;
 
 const canonicalRoleSet: ReadonlySet<string> = new Set(CANONICAL_ROLES);

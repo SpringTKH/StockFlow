@@ -2,9 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\UpdateAccountCountryRequest;
 use App\Http\Resources\CustomerProfileResource;
+use App\Http\Resources\SavedAddressResource;
 use App\Http\Responses\ApiErrorResponse;
 use App\Models\User;
+use App\Services\AccountCountryService;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -73,6 +76,32 @@ class AuthenticationController extends Controller
         $user->unsetRelation('roles')->load('roles');
 
         return new CustomerProfileResource($user);
+    }
+
+    public function updateAccountCountry(
+        UpdateAccountCountryRequest $request,
+        AccountCountryService $accountCountryService,
+    ): JsonResponse {
+        /** @var User $user */
+        $user = $request->user();
+
+        $result = $accountCountryService->update(
+            $user,
+            $request->accountCountry(),
+            $request->defaultAddressId(),
+        );
+
+        return response()->json([
+            'data' => array_merge(
+                (new CustomerProfileResource($result['user']))->resolve($request),
+                [
+                    'default_address' => $result['default_address'] !== null
+                        ? (new SavedAddressResource($result['default_address']))->resolve($request)
+                        : null,
+                    'cart_cleared' => $result['cart_cleared'],
+                ],
+            ),
+        ]);
     }
 
     public function logout(Request $request): JsonResponse

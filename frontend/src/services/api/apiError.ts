@@ -2,6 +2,7 @@ export type BackendErrorDetails = {
   code?: string;
   message?: string;
   errors?: Record<string, string[]>;
+  details?: Record<string, unknown>;
 };
 
 type ApiErrorOptions = {

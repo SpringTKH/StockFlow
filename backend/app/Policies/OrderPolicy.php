@@ -22,6 +22,11 @@ class OrderPolicy
         return $this->allowsOrderAccess($user, $order, 'orders.view');
     }
 
+    public function create(User $user): bool
+    {
+        return $this->hasAbility($user, 'orders.create');
+    }
+
     public function advanceStatus(User $user, ?Order $order = null): bool
     {
         return $this->hasAbility($user, 'orders.advance_status');
@@ -39,6 +44,18 @@ class OrderPolicy
     public function viewFulfillment(User $user, Order $order): bool
     {
         return $this->allowsOrderAccess($user, $order, 'orders.view_fulfillment');
+    }
+
+    public function viewStaffFulfillment(User $user, ?Order $order = null): bool
+    {
+        $roleNames = $user->roles()->pluck('role_name')->all();
+
+        if (! $this->roleAbilityMap->allows($roleNames, 'orders.view_fulfillment')) {
+            return false;
+        }
+
+        // Staff fulfilment endpoint is restricted to internal fulfilment roles (Staff, Admin, Manager).
+        return ! in_array('Customer', $roleNames, true);
     }
 
     private function hasAbility(User $user, string $ability): bool

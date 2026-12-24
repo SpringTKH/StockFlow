@@ -20,9 +20,14 @@ function PublicLayout({ children }: { children: ReactNode }) {
             Products
           </Link>
           {status === 'unauthenticated' && (
-            <Link className="button button--secondary" to="/login">
-              Sign in
-            </Link>
+            <>
+              <Link className="button button--secondary" to="/login">
+                Sign in
+              </Link>
+              <Link className="button button--primary" to="/register">
+                Register
+              </Link>
+            </>
           )}
         </nav>
       </header>

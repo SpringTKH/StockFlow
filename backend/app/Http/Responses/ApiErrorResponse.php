@@ -8,12 +8,14 @@ final class ApiErrorResponse
 {
     /**
      * @param  array<string, array<int, string>>  $errors
+     * @param  array<string, mixed>  $details
      */
     public static function make(
         string $code,
         string $message,
         int $status,
         array $errors = [],
+        array $details = [],
     ): JsonResponse {
         $error = [
             'code' => $code,
@@ -22,6 +24,10 @@ final class ApiErrorResponse
 
         if ($errors !== []) {
             $error['errors'] = $errors;
+        }
+
+        if ($details !== []) {
+            $error['details'] = $details;
         }
 
         return response()->json(['error' => $error], $status);

@@ -27,6 +27,16 @@ class InventoryPolicy
         return $this->hasAbility($user, 'inventory.adjust');
     }
 
+    public function stockIn(User $user): bool
+    {
+        return $this->hasAbility($user, 'inventory.stock_in');
+    }
+
+    public function stockOut(User $user): bool
+    {
+        return $this->hasAbility($user, 'inventory.stock_out');
+    }
+
     public function reverseManual(User $user): bool
     {
         return $this->hasAbility($user, 'inventory.reverse_manual');
