@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import AppLayout from '../components/layouts/AppLayout';
 import PublicLayout from '../components/layouts/PublicLayout';
+import ProductImage from '../components/ProductImage';
 import ProductPriceAvailability from '../components/ProductPriceAvailability';
 import { getProductVisibility } from '../app/productVisibility';
 import { useAuth } from '../app/useAuth';
@@ -115,9 +116,11 @@ function ProductCard({
 
   return (
     <article className="product-card">
-      <div className="product-card__image" aria-hidden="true">
-        Image preview unavailable
-      </div>
+      <ProductImage
+        productId={productId}
+        productName={product.name}
+        imageReference={product.image_reference}
+      />
       <div className="product-card__body">
         <div className="product-card__heading">
           <div>

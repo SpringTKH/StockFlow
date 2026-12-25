@@ -42,6 +42,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -55,6 +56,13 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->trustProxies(
+            headers: Request::HEADER_X_FORWARDED_FOR
+                | Request::HEADER_X_FORWARDED_HOST
+                | Request::HEADER_X_FORWARDED_PORT
+                | Request::HEADER_X_FORWARDED_PROTO
+                | Request::HEADER_X_FORWARDED_PREFIX,
+        );
         $middleware->statefulApi();
         $middleware->redirectGuestsTo(
             fn (Request $request) => $request->is('api/*') ? null : route('login'),
@@ -349,6 +357,14 @@ return Application::configure(basePath: dirname(__DIR__))
                     'Too many requests. Please try again later.',
                     429,
                 )->withHeaders($exception->getHeaders());
+            }
+
+            if ($exception instanceof PostTooLargeException) {
+                return ApiErrorResponse::make(
+                    'PAYLOAD_TOO_LARGE',
+                    'The request payload is too large.',
+                    413,
+                );
             }
 
             if ($exception instanceof HttpExceptionInterface) {

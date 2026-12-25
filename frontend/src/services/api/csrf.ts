@@ -1,5 +1,5 @@
 import { ApiError } from './apiError';
-import { getBackendOrigin } from './apiConfig';
+import { getCsrfCookieUrl } from './apiConfig';
 
 let csrfInitialization: Promise<void> | undefined;
 
@@ -49,7 +49,7 @@ async function requestCsrfCookie(): Promise<void> {
   let response: Response;
 
   try {
-    response = await fetch(`${getBackendOrigin()}/sanctum/csrf-cookie`, {
+    response = await fetch(getCsrfCookieUrl(), {
       method: 'GET',
       credentials: 'include',
       headers: {

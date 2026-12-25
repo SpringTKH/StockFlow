@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { getEffectiveRoles } from '../app/authorization';
 import { getProductVisibility } from '../app/productVisibility';
 import { useAuth } from '../app/useAuth';
+import ProductImage from '../components/ProductImage';
 import ProductPriceAvailability from '../components/ProductPriceAvailability';
 import AppLayout from '../components/layouts/AppLayout';
 import PublicLayout from '../components/layouts/PublicLayout';
@@ -138,9 +139,11 @@ function ProductDetailPage() {
       )}
       {detail.status === 'success' && (
         <article className="product-card">
-          <div className="product-card__image" aria-hidden="true">
-            Image preview unavailable
-          </div>
+          <ProductImage
+            productId={String(detail.product.id)}
+            productName={detail.product.name}
+            imageReference={detail.product.image_reference}
+          />
           <div className="product-card__body">
             <div className="product-card__heading">
               <div>

@@ -8,6 +8,7 @@ use App\Exceptions\ProductSkuConflictException;
 use App\Http\Requests\ProductPriceRequest;
 use App\Http\Requests\ProductRequest;
 use App\Http\Requests\ProductUpdateRequest;
+use App\Http\Requests\UploadProductImageRequest;
 use App\Http\Resources\ProductPriceResource;
 use App\Http\Resources\ProductResource;
 use App\Http\Responses\ApiErrorResponse;
@@ -16,6 +17,7 @@ use App\Models\Product;
 use App\Models\ProductPrice;
 use App\Models\User;
 use App\Services\InventoryAvailabilityReader;
+use App\Services\ProductImageService;
 use App\Support\RoleAbilityMap;
 use App\Support\RoleSetRules;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -25,6 +27,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class ProductController extends Controller
 {
@@ -262,6 +265,85 @@ class ProductController extends Controller
         return (new ProductResource($product))->response();
     }
 
+    public function showImage(
+        Request $request,
+        string $productId,
+        RoleAbilityMap $roleAbilityMap,
+        RoleSetRules $roleSetRules,
+        InventoryAvailabilityReader $inventoryAvailabilityReader,
+        ProductImageService $productImageService,
+    ): BinaryFileResponse|JsonResponse {
+        $this->rejectUnknownQueryParameters($request, ['v']);
+
+        $product = $this->findVisibleProduct(
+            $request,
+            $productId,
+            $roleAbilityMap,
+            $roleSetRules,
+            $inventoryAvailabilityReader,
+        );
+
+        if (! $product) {
+            return $this->productNotFound();
+        }
+
+        $resolved = $productImageService->resolveReadableImage($product->image_reference);
+
+        if ($resolved === null) {
+            return ApiErrorResponse::make(
+                'NOT_FOUND',
+                'The requested product image was not found.',
+                404,
+            );
+        }
+
+        $response = new BinaryFileResponse(
+            $resolved['path'],
+            200,
+            [
+                'Content-Type' => $resolved['mime'],
+                'Content-Disposition' => 'inline',
+                'X-Content-Type-Options' => 'nosniff',
+            ],
+            false,
+            null,
+            false,
+            false,
+        );
+
+        $response->headers->set('Cache-Control', 'private, no-store');
+
+        return $response;
+    }
+
+    public function uploadImage(
+        UploadProductImageRequest $request,
+        Product $product,
+        ProductImageService $productImageService,
+    ): JsonResponse {
+        Gate::authorize('update', $product);
+
+        $updatedProduct = $productImageService->upload(
+            $product,
+            $request->imageFile(),
+        );
+
+        return (new ProductResource($updatedProduct))->response()->setStatusCode(200);
+    }
+
+    public function deleteImage(
+        Request $request,
+        Product $product,
+        ProductImageService $productImageService,
+    ): JsonResponse {
+        $this->rejectUnknownRequestFields($request, []);
+        Gate::authorize('update', $product);
+
+        $updatedProduct = $productImageService->delete($product);
+
+        return (new ProductResource($updatedProduct))->response()->setStatusCode(200);
+    }
+
     public function store(ProductRequest $request): JsonResponse
     {
         Gate::authorize('create', Product::class);
@@ -299,21 +381,35 @@ class ProductController extends Controller
     public function update(
         ProductUpdateRequest $request,
         Product $product,
+        ProductImageService $productImageService,
     ): JsonResponse {
         Gate::authorize('update', $product);
 
-        $product = DB::transaction(function () use ($request, $product): Product {
+        $product = DB::transaction(function () use ($request, $product, $productImageService): Product {
             $product = Product::query()->lockForUpdate()->findOrFail($product->getKey());
             $categoryId = $request->validated('category_id');
             if ((string) $product->category_id !== (string) (int) $categoryId) {
                 $this->lockActiveCategory($categoryId);
             }
 
+            $previousImageReference = $product->image_reference;
+            $newImageReference = $request->validated('image_reference');
+
             $product->name = $request->validated('name');
             $product->description = $request->validated('description');
             $product->category_id = $categoryId;
-            $product->image_reference = $request->validated('image_reference');
+            $product->image_reference = $newImageReference;
             $product->save();
+
+            if (
+                $previousImageReference !== null
+                && $previousImageReference !== $newImageReference
+                && ProductImageService::isManagedKey($previousImageReference)
+            ) {
+                DB::afterCommit(function () use ($productImageService, $previousImageReference): void {
+                    $productImageService->deleteManagedFileQuietly($previousImageReference);
+                });
+            }
 
             return $product->load(['category', 'prices']);
         });

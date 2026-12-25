@@ -1,4 +1,5 @@
 import { apiClient } from './apiClient';
+import { getApiBaseUrl } from './apiConfig';
 import type {
   AdminManagerProduct,
   ProductCreatePayload,
@@ -86,5 +87,45 @@ export function updateProductPrice(
   return apiClient.put<ProductPriceMutationResponse>(
     `/products/${encodeURIComponent(id)}/prices/${encodeURIComponent(currency)}`,
     data,
+  );
+}
+
+const MANAGED_PRODUCT_IMAGE_KEY_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png|webp)$/;
+
+export function isManagedProductImageKey(
+  imageReference: string | null | undefined,
+): imageReference is string {
+  return (
+    typeof imageReference === 'string' &&
+    MANAGED_PRODUCT_IMAGE_KEY_PATTERN.test(imageReference)
+  );
+}
+
+export function getProductImageUrl(
+  id: ProductId,
+  imageReference: string,
+): string {
+  return `${getApiBaseUrl()}/products/${encodeURIComponent(id)}/image?v=${encodeURIComponent(imageReference)}`;
+}
+
+export function uploadProductImage(
+  id: ProductId,
+  file: File,
+): Promise<ProductResponse<AdminManagerProduct>> {
+  const formData = new FormData();
+  formData.append('image', file);
+
+  return apiClient.post<ProductResponse<AdminManagerProduct>>(
+    `/products/${encodeURIComponent(id)}/image`,
+    formData,
+  );
+}
+
+export function deleteProductImage(
+  id: ProductId,
+): Promise<ProductResponse<AdminManagerProduct>> {
+  return apiClient.delete<ProductResponse<AdminManagerProduct>>(
+    `/products/${encodeURIComponent(id)}/image`,
   );
 }

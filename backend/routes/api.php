@@ -7,6 +7,7 @@ use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PaymentAttemptController;
 use App\Http\Controllers\ProductController;
+use App\Http\Controllers\ReadinessController;
 use App\Http\Controllers\RegistrationController;
 use App\Http\Controllers\RoleAssignmentController;
 use App\Http\Controllers\SavedAddressController;
@@ -26,6 +27,7 @@ Route::get('/health', function () {
         'application' => 'StockFlow',
     ]);
 });
+Route::get('/ready', ReadinessController::class);
 
 Route::post('/register', RegistrationController::class)
     ->middleware('throttle:register');
@@ -36,6 +38,7 @@ Route::get('/categories', [CategoryController::class, 'index']);
 Route::get('/categories/{category}', [CategoryController::class, 'show']);
 Route::get('/products', [ProductController::class, 'index']);
 Route::get('/products/{productId}', [ProductController::class, 'show']);
+Route::get('/products/{productId}/image', [ProductController::class, 'showImage']);
 Route::get('/products/{productId}/prices', [ProductController::class, 'prices']);
 
 Route::middleware('auth:sanctum')->group(function () {
@@ -81,6 +84,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/products', [ProductController::class, 'store'])
         ->can('create', Product::class);
     Route::put('/products/{product}', [ProductController::class, 'update'])
+        ->can('update', 'product');
+    Route::post('/products/{product}/image', [ProductController::class, 'uploadImage'])
+        ->can('update', 'product');
+    Route::delete('/products/{product}/image', [ProductController::class, 'deleteImage'])
         ->can('update', 'product');
     Route::patch('/products/{product}/archive', [ProductController::class, 'archive'])
         ->can('archive', 'product');
