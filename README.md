@@ -336,6 +336,7 @@ Before starting a development task, consult the relevant project documentation r
 Start with:
 
 - [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)
+- [docs/WEEK_7_REVIEW.md](docs/WEEK_7_REVIEW.md)
 - [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md)
 - [docs/WP_6_9_DEMO_ACCEPTANCE.md](docs/WP_6_9_DEMO_ACCEPTANCE.md)
 - [docs/INTERVIEW_DEMO_GUIDE.md](docs/INTERVIEW_DEMO_GUIDE.md)
@@ -361,6 +362,7 @@ Historical development reviews:
 - [docs/WEEK_4_REVIEW.md](docs/WEEK_4_REVIEW.md)
 - [docs/WEEK_5_REVIEW.md](docs/WEEK_5_REVIEW.md)
 - [docs/WEEK_6_REVIEW.md](docs/WEEK_6_REVIEW.md)
+- [docs/WEEK_7_REVIEW.md](docs/WEEK_7_REVIEW.md)
 
 Do not read every historical review by default. Read only the documents relevant to the current task, and always verify implementation status against the current source code and tests.
 

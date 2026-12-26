@@ -32,37 +32,39 @@ The architecture is appropriate to the MVP's small-business scale and a relative
 
 The shared database is an architectural baseline, not permission for modules to modify one another's owned data. Exact persistence conventions and enforcement remain to be designed.
 
-**Implementation status (Week 5 Day 5):** Laravel 13.42, PHP 8.4, and MySQL 8.4
-are present in the reviewed environment. The backend implements session
-authentication, registration, role assignment, Category, Product, Product Price,
-Customer catalogue, read-only Inventory availability, Inventory read APIs,
-Inventory Transaction History, Manual Reversal, the Stock Adjustment domain
-service (no production HTTP route yet), Order Query APIs, Order Status
-Transitions, and atomic Order Cancellation with Inventory Cancellation
-Restoration. Cart, Checkout (Order creation), Stock In/Out HTTP endpoints,
-Payment Simulation, Saved Shipping Addresses, and the 24-hour Payment Expiry
-scheduler remain future work despite their database structures. Laravel web/Vite
-scaffolding also remains; removing it is not part of this closeout.
+**Implementation status (Week 7 Final Closeout, 2026-12-26):** PHP 8.4,
+Laravel 13, MySQL 8.4, React 19, TypeScript, Vite 8, and a 4-service Docker
+Compose stack (`web`, `app`, `scheduler`, `db`) are implemented and verified
+locally. The backend implements session authentication, rate-limited
+registration/login, role assignment, First Admin CLI
+(`stockflow:create-first-admin`), atomic Account Country switching and Saved
+Shipping Addresses, Category, Product, Product Image private storage/validation,
+Product Price, Customer catalogue, Inventory read/write APIs (`stock-in`,
+`stock-out`, `adjustments`), Inventory Transaction History, Manual Reversal,
+Cart and atomic Checkout with idempotency, Order Query APIs, Staff Fulfilment,
+Order Status Transitions, atomic Order Cancellation with Inventory Cancellation
+Restoration, simulated Payment Attempts with two-phase crash recovery, 24-hour
+unpaid order expiry (`stockflow:recover-payment-finalizations`,
+`stockflow:expire-unpaid-orders`), `GET /api/ready`, and narrow
+`TRUSTED_PROXIES`.
 
-The React, TypeScript and Vite frontend is implemented for authentication,
-Category management, Product list/detail and management, Product Pricing, and
-the Customer catalogue. Its shared API client integrates these screens with
-the Week 4 Laravel API. Product, Inventory, and Order resource IDs are serialized
-as decimal strings to preserve the approved unsigned BIGINT identifiers.
-Inventory Management and Order Management frontend screens are not yet
-implemented.
+The React, TypeScript, and Vite frontend implements authentication, Customer
+registration, Account Country & Saved Addresses, Category management, Product
+management & Product Images, Product Pricing, Customer catalogue, Inventory
+management & Transaction History / Manual Reversal, Cart & Checkout, Order
+management, Payment Simulation, and Staff Fulfilment.
 
-Week 5 Day 5 focused Backend integration, concurrency, failure-path, and
-authorization regression tests passed against the guarded MySQL `stockflow_test`
-database (see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) and
-[WEEK_5_REVIEW.md](./WEEK_5_REVIEW.md));
-`ProductApiTest.php` retains a pre-existing MySQL error `1044` environment
-limitation for `CREATE TEMPORARY TABLE`. Live browser evidence remains partial
-from Week 4: Visitor and Admin browser flows and session restoration after
-refresh were Manually Verified (Developer-confirmed), while Customer, Manager,
-Staff, and Viewer browser flows remain unverified. See
+Automated backend Pest tests (guarded MySQL `stockflow_test`), frontend
+`node:test` suites, multi-process MySQL concurrency tests, multi-role Chrome
+browser verification (Week 6 Stage 2), WP-6.5 Docker runtime validation
+(including coordinated backup & disposable restore drill), and WP-6.9 Local
+Docker Demo acceptance testing (`40/40` reconciled checks at
+`http://localhost:8080`) passed. `ProductApiTest.php` retains the pre-existing
+MySQL error `1044` environment limitation for `CREATE TEMPORARY TABLE`.
+Production VPS hosting remains deferred, and optional Cloudflare Quick Tunnel
+(`scripts/demo-tunnel-up.ps1`) is prepared but not launched live. See
 [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) and
-[WEEK_4_REVIEW.md](./WEEK_4_REVIEW.md).
+[WEEK_7_REVIEW.md](./WEEK_7_REVIEW.md).
 
 ## 3. High-Level Architecture
 
@@ -102,19 +104,23 @@ The diagram shows conceptual responsibility flow, not specific class calls, API 
 - **Backend-enforced authorization:** Resource ownership, roles, data visibility, and state-transition rules are checked on the backend. Hiding UI controls is not authorization.
 - **Cross-module coordination:** Workflows may span multiple modules, but the coordinator does not absorb the participating modules' business rules or persistence ownership.
 - **Information is not ownership:** A module may need information from another owner, such as stock availability for catalogue presentation, without owning that data or requiring mutual implementation dependencies.
-- **Preserve business consistency:** Checkout and cancellation/restoration must not produce partial business outcomes. Approved transaction boundaries are documented in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). The lock ordering for the Inventory and Order services implemented in Week 5 has been documented and tested against targeted concurrency scenarios. Lock-ordering decisions for workflows that have not yet been implemented, including Checkout, Payment, and Expiry, remain open.
+- **Preserve business consistency:** Checkout and cancellation/restoration must not produce partial business outcomes. Approved transaction boundaries are documented in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md). Deterministic lock ordering for Inventory, Order, Checkout, Payment Simulation/Recovery, and Payment Expiry services has been documented and verified against multi-process MySQL concurrency tests (Weeks 5 and 7).
 - **Avoid unnecessary abstraction:** Do not create generic coordinators, abstractions, or distributed services without a demonstrated need. Microservices are not required for this MVP.
 
 ## 5. Technology Stack
 
-The planned and approved conceptual stack is:
+The implemented MVP and local Docker Demo stack is:
 
-- **Backend:** PHP 8.4 and Laravel
-- **Frontend:** React, TypeScript, and Vite
-- **Database:** MySQL 8.4 LTS target
+- **Backend:** PHP 8.4 and Laravel 13 (Sanctum 4)
+- **Frontend:** React 19, TypeScript, Vite 8, and React Router 7
+- **Database:** MySQL 8.4 (InnoDB transactions, database-backed sessions and cache)
+- **Containerization & Local Operations:** Docker Compose (4-service same-origin `web` Nginx 1.27 + `app` PHP 8.4-FPM + `scheduler` + `db` MySQL 8.4), PowerShell demo scripts, Bash coordinated backup & disposable restore drill
 - **Version control:** Git and GitHub
 
-No additional framework, queue, message broker, cloud service, or deployment infrastructure is selected by this architecture. MySQL configuration is not confirmed. Conceptual stack choices do not establish that the tools have been installed or configured.
+No Redis, external queue broker, paid cloud service, or production VPS hosting
+is deployed for the MVP. Optional Cloudflare Quick Tunnel script
+(`scripts/demo-tunnel-up.ps1`) is prepared for temporary remote demos but not
+launched live.
 
 ## 6. Architecture Constraints and Pending Decisions
 
@@ -125,18 +131,20 @@ implementation detail does not reverse module ownership.
 
 ### Approved consistency contract
 
-Successful Checkout and cancellation/restoration use the approved all-or-
-nothing MySQL transaction boundaries. Payment Success uses the approved
-two-phase persistence and recovery process; expiry arbitrates success safely,
-updates remaining attempts, and restores each Sales Deduction at most once.
-The detailed lock ordering for Role Assignment uses the approved Admin Role Row
-Mutex protocol described below. Implemented Week 5 Inventory and Order services
-follow the consistent lock hierarchy `orders → inventory_transactions (ASC) → products (ASC) → inventories (ASC)`
-(with `StockAdjustmentService` and `ManualReversalService` preserving compatible
-`Product → Inventory` ordering). Lock ordering for unimplemented Checkout,
-Payment Simulation, and Payment Expiry workflows remains open.
-Scheduler commands are planned work; their clock source, precision, batch
-size, and lock-contention behavior remain open.
+Successful Checkout and cancellation/restoration use the approved all-or-nothing
+MySQL transaction boundaries. Payment Success uses the approved two-phase
+persistence and recovery process; expiry arbitrates success safely
+(`success_confirmed_at < payment_deadline`), updates remaining attempts, and
+restores each Sales Deduction at most once. The detailed lock ordering for Role
+Assignment uses the approved Admin Role Row Mutex protocol described below.
+Implemented Inventory, Checkout, Payment, and Order services follow the
+reviewed deterministic lock hierarchy (`orders → inventory_transactions (ASC) → products (ASC) → inventories (ASC)`,
+with Checkout locking `products`/`inventories` in ascending ID order and
+`StockAdjustmentService`/`ManualReversalService` preserving `Product → Inventory`
+ordering), verified with multi-process MySQL concurrency tests. Scheduled
+commands (`stockflow:recover-payment-finalizations --limit=50` and
+`stockflow:expire-unpaid-orders --limit=50`) run every minute via
+`php artisan schedule:work` with database overlap locking (`withoutOverlapping()`).
 
 ### Approved Role Assignment Concurrency Design
 
@@ -163,42 +171,41 @@ ownership, query scoping, and field visibility remain independent constraints.
 This decision does not approve unspecified abilities or complete the
 Role-to-Ability Map.
 
-### Medium priority
+### Medium priority (Architecture rules & remaining governance items)
 
-1. Define Checkout Idempotency response storage and other schema details. The confirmed lifecycle principles are in [REQUIREMENTS.md](./REQUIREMENTS.md); they do not approve response or status columns.
+1. **Resolved in Week 7 (`BR-02`):** Checkout Idempotency response storage (`outcome_status`, `http_status`, `response_payload`, persisting and replaying only `SUCCEEDED` and `409 PRICE_CHANGED`) was approved and implemented via migration `2026_12_22_000001_add_outcome_columns_to_checkout_idempotency_table.php`.
 2. Staff and Viewer may view SKU under approved TD-10; they must not view Cost
    Price. Customers must not view SKU or Cost Price.
-3. Define how shared-database code conventions will uphold logical module ownership without unnecessary abstraction.
+3. Upholding logical module ownership within the shared database relies on
+   code conventions and narrow owner-controlled service boundaries rather than
+   separate schemas; formal automated boundary enforcement remains deferred.
 4. **Open question / deferred scope:** What internal account provisioning and lifecycle administration, if any, is needed beyond the currently confirmed MVP requirements?
 5. Other multi-role combinations remain unapproved and are rejected until
    explicitly approved. Admin + Manager is allowed; Staff + Viewer and Customer
    with any internal role are prohibited.
 
-### Other relevant open questions
+### Resolved MVP items vs. remaining open / deferred questions
 
-- Account recovery, email verification, and additional privacy/session behavior are not finalized. Sanctum cookie-based SPA authentication is approved; password recovery and account lifecycle administration are outside the currently specified MVP scope unless separately approved.
-- First Admin provisioning uses a separate controlled Artisan Command; the
-  command remains planned work. This does not approve public registration or
-  the Role Assignment API as a bootstrap path. It must use the approved Admin
-  Role Row Mutex; detailed repeat/concurrency behavior remains deferred to
-  the First Admin provisioning task.
-- Lock ordering for other workflows, payment-attempt/success-marker handling
-  on cancelled orders, time source and precision, expiry batch size, and
-  lock contention remain open.
-- Payment failure reason sanitization, production log redaction/encryption policy, and rate-limit values remain open. The temporary validation endpoint was removed.
-- Backend authorization and field-level controls exist for implemented APIs; future-module controls remain unimplemented.
-- MySQL configuration, remaining unapproved field lengths, money presentation/serialization, and other unspecified schema details remain undecided. Approved identifiers use `BIGINT UNSIGNED AUTO_INCREMENT`; approved money uses `DECIMAL(12,2)` with exact decimal arithmetic, and stock/quantity use `INT UNSIGNED`.
-- SKU format/validation; address format limits; Product image format, size, and storage; and additional inventory transaction detail remain open. Inventory Reference Number format and uniqueness are confirmed.
-- Performance, availability, audit-retention, accessibility, and supported-environment targets are not specified.
-- Internal delivery workflow details beyond the confirmed status rules are open. Reporting remains outside the MVP unless separately approved.
+- **Implemented MVP items (resolved in Weeks 6–7):**
+  - First Admin provisioning is implemented as the controlled Artisan command `php artisan stockflow:create-first-admin` (`--password-stdin`), enforcing the Admin Role Row Mutex and refusing repeat bootstrap when a valid Admin exists. Public registration and the Role Assignment API remain strictly excluded as bootstrap paths.
+  - Lock ordering for Checkout, Payment Simulation/Recovery, and Payment Expiry, payment-attempt/success-marker handling on cancelled orders (`BR-07` Option 2a: fail unconfirmed Pending attempts with `order_cancelled`; reject cancellation while a qualifying `success_confirmed_at` awaits finalization), server UTC microsecond timestamps (`DATETIME(6)`), and scheduled batch sizes (`--limit=50`) are implemented and verified with multi-process concurrency tests.
+  - Application-level login/registration rate limiting (`SEC-01`: `5/min` failed `email + IP` + `20/min` IP on login; `5/min` IP on register; `429 TOO_MANY_REQUESTS`) is implemented.
+  - Backend policies and field-level resource controls exist for all implemented MVP modules (`UserPolicy`, `CategoryPolicy`, `ProductPolicy`, `InventoryPolicy`, `OrderPolicy`, `SavedAddressPolicy`, `CartPolicy`, `PaymentAttemptPolicy`).
+  - SKU validation (`1`–`64` ASCII, `sku_key`), Saved Address validation (`MY`/`SG`/`US`), exact two-decimal string money serialization, decimal-string unsigned BIGINT IDs, and Product Image rules (`BR-17`–`BR-20`: JPEG/PNG/WebP only via `finfo` + `getimagesize()`, SVG rejected, 2 MB limit, 1×1–4096×4096, private `product_images` disk with UUID v4 keys, `DB::afterCommit()` cleanup, `Cache-Control: private, no-store`) are approved and implemented.
+- **Remaining open / deferred questions (outside current MVP / local Demo scope):**
+  - Account recovery, email verification, and additional privacy/session lifecycle administration beyond Sanctum cookie-based SPA authentication.
+  - Production-scale lock-contention tuning, production MySQL deployment configuration, production log redaction/encryption policy, and authorization controls for any future non-MVP modules.
+  - Historical inventory-cost transaction representation (updating current Cost Price never recalculates historical inventory costs).
+  - Performance, availability/SLA, audit-retention, accessibility, and supported-environment targets.
+  - Internal delivery workflow details beyond the confirmed status rules (`Pending → Processing → Completed`). Reporting remains outside the MVP unless separately approved.
 
 ### Classification of decisions
 
 - **Confirmed business requirements:** Defined in [REQUIREMENTS.md](./REQUIREMENTS.md), including role-based operations, ownership, price confirmation, inventory safeguards, Order lifecycle, payment window, and restoration invariants.
 - **Approved conceptual architecture:** Modular Monolith, module ownership boundaries, shared planned database, and Checkout as an application-level workflow.
 - **Approved technical design decisions:** Approved schema strategies, transaction boundaries, API error envelope and request-field rules, deterministic role-list ordering, and the Role Assignment mutex protocol recorded in [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md) and [DATABASE_DESIGN.md](./DATABASE_DESIGN.md). These are design decisions, not claims that all application rules are implemented.
-- **Implementation status:** The Week 2 review is a historical snapshot. Authentication, implemented-resource RBAC (`CategoryPolicy`, `ProductPolicy`, `InventoryPolicy`, `OrderPolicy`), catalogue workflows, Inventory read/history/reversal APIs, Stock Adjustment domain service, and Order query/transition/cancellation workflows now exist in the backend; Stock Adjustment/Stock In/Stock Out production routes, Cart, Checkout, Payment Simulation, Saved Addresses, scheduler commands, and Inventory/Order frontend screens remain planned. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
-- **Remaining draft details:** Checkout response-storage schema, exact request field set for canonical fingerprints, lock ordering outside Role Assignment, unspecified input validation, and other expressly open items remain questions; they are not approved by implication.
+- **Implementation status:** All core MVP backend modules, scheduled commands, Product Image private storage, React frontend screens, 4-service Docker Compose packaging, coordinated backup/restore, and the isolated Local Docker Demo (`stockflow-demo`) are now implemented and verified locally; VPS/public production hosting, real payment gateways, and reporting remain deferred. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) and [WEEK_7_REVIEW.md](./WEEK_7_REVIEW.md).
+- **Remaining open / deferred details:** Account recovery, email verification, historical inventory-cost representation, production deployment/log-redaction policy, production MySQL tuning, performance/SLA targets, internal delivery details beyond status rules, and future non-MVP modules remain deferred and are not approved by implication.
 - **Recommendations:** Detailed tests for concurrent and duplicate operations, narrow owner-controlled module interfaces, and explicit consistency contracts are recommendations supporting confirmed invariants.
 - **Deferred scope:** Reporting, distributed services, real payment processing, courier integration, exchange-rate conversion, and unconfirmed account lifecycle workflows.
 

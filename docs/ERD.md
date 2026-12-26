@@ -62,7 +62,7 @@ erDiagram
         string sku UK "VARCHAR(64); case-insensitive; provided at creation; immutable"
         string name
         string description
-        string image_reference "confirmed optional; absent in current schema; Storage Key/relative path"
+        string image_reference "nullable VARCHAR(512); private UUID v4 Storage Key"
         boolean is_active
     }
 
@@ -122,6 +122,9 @@ erDiagram
         string idempotency_key "VARCHAR(128); NOT NULL; UNIQUE with customer_id"
         string intent_fingerprint "SHA-256 BINARY(32); permanently retained"
         identifier order_id FK "nullable until successful Checkout"
+        string outcome_status "VARCHAR(32); IN_PROGRESS, SUCCEEDED, PRICE_CHANGED"
+        integer http_status "nullable SMALLINT UNSIGNED"
+        json response_payload "nullable JSON replay payload"
         datetime created_at
         datetime updated_at
     }
@@ -352,7 +355,7 @@ The nullable generated values allow multiple rows when the condition is false.
 Foreign keys and unique constraints alone do not enforce every confirmed business and workflow rule:
 
 - Product creation requires an Admin- or Manager-supplied SKU. The backend does not generate it. SKU is globally unique and immutable; archived Products retain it and it cannot be reassigned. SKU format and validation rules remain open.
-- Product and Inventory are separate entities. A Product may have no Inventory row; missing stock is `OUT_OF_STOCK` for Customer availability. Stock-management and transaction workflows remain future work.
+- Product and Inventory are separate entities. A Product may have no Inventory row until first Stock In or positive Stock Adjustment; missing stock is `OUT_OF_STOCK` for Customer availability.
 - Active Category name equality is case-insensitive and accent-sensitive after trimming leading and trailing whitespace. An archived name may be reused; reactivation must reject a conflict. The approved generated-column plus UNIQUE-index strategy is specified above.
 - Each Product/Currency pair has at most one current Product Price record. Existing records are updated in place; no Price History entity or table is introduced for the MVP. Selling Price and Cost Price are nonnegative `DECIMAL(12,2)` values; zero is allowed. `price_version` starts at 1 and increments exactly once for each actual Selling Price change, including reverting to a previous value. Cost Price and other field changes do not increment it; changes to one Currency record do not affect another.
 - Cart Items express purchase intent, not price snapshots or stock reservations. Checkout revalidates current Product status, Selling Price and `price_version`, currency, address, and stock. On `409 PRICE_CHANGED`, the Customer reviews the latest price/version and submits the changed-price request with a new Idempotency Key; the server reads authoritative amounts from the database.
@@ -368,17 +371,17 @@ Foreign keys and unique constraints alone do not enforce every confirmed busines
 - Saved Addresses belong only to their owning Customer. Their country and Order Address Snapshot country use `CHAR(2)` ISO alpha-2. At most one is Default, enforced by the approved generated-column plus UNIQUE-index strategy; deleting the current Default requires designating another valid Default first. Checkout requires a valid designated Default even if another eligible address is selected.
 - Customer/employee role combinations and data-access restrictions are backend authorization rules, not implied by the ERD. Enforcement exists for implemented APIs; future-module controls remain unimplemented.
 
-## 7. Open Decisions
+## 7. Open / Deferred Decisions (Updated Week 7 Closeout)
 
-The following details remain unresolved; they do not reopen confirmed business
-rules or approved physical strategies:
+Most Week 2–5 open decisions were explicitly approved and implemented during
+Week 7 (`checkout_idempotency` outcome columns `outcome_status`/`http_status`/`response_payload`,
+Cart item quantity limit `1`–`999`, Product Image private UUID v4 storage with
+JPEG/PNG/WebP and 2 MB / 4096×4096 validation, ISO alpha-2 country codes `MY`/`SG`/`US`,
+and simulated Payment Attempt method codes `card`/`bank_transfer`/`e_wallet`).
+Remaining deferred items (outside MVP scope) include:
 
-1. Remaining field lengths and exact DDL details not specified by the approved schema reviews.
-2. Exact Checkout Idempotency fingerprint field set and response-storage schema.
-3. Cart quantity upper bounds, inventory-cost historical representation, and Product Image storage/file validation remain open. The implemented `image_reference` limit is 512 characters.
-4. SKU format and validation rules.
-5. Country API input representation (country names versus alpha-2 codes).
-6. Allowed Payment Attempt Method Code values; do not infer or add values from the physical `method VARCHAR(32)` field.
+1. Historical inventory-cost transaction representation (updating current Cost Price never recalculates historical inventory costs).
+2. Any future non-MVP extensions (real payment gateways, shipping-fee configuration tables, courier integration, reporting).
 
 ## 8. Review Checklist
 

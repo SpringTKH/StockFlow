@@ -15,17 +15,19 @@ data ownership, and remaining technical decisions. The logical design is not
 executable SQL and does not prescribe Laravel migrations, Eloquent models, or
 application code.
 
-The design contains 16 main entities and the `USER_ROLE` junction table. The
-Task 2.7 review recorded a partial MySQL 8.4.13 implementation with 23
-migrations applied: core Sanctum authentication existed, while RBAC and
-other workflows remained planned. This is a historical snapshot; later work
-implemented additional migrations and APIs. See [WEEK2_REVIEW.md](./WEEK2_REVIEW.md)
-for the original review and [WEEK_3_Day_5_Review.md](./WEEK_3_Day_5_Review.md)
-for the Product API verification.
+The design contains 16 main entities and the `USER_ROLE` junction table. As of
+Week 7 Final Closeout (`2026-12-26`), **27 Laravel migrations** are implemented
+and verified on MySQL 8.4 (including additive migrations for
+`products.image_reference`, `products.description` `MEDIUMTEXT`,
+`products.sku_key`, and `checkout_idempotency` outcome columns
+`outcome_status`/`http_status`/`response_payload`). The historical Task 2.7
+snapshot below is preserved for traceability.
 
 The Product Image Reference migration is implemented as nullable
-`VARCHAR(512)` containing a Storage Key relative to the image storage root.
-Image upload, processing, and storage lifecycle management remain future work.
+`VARCHAR(512)` storing a private UUID v4 Storage Key managed by
+`ProductImageService` on the private `product_images` disk (JPEG/PNG/WebP only,
+`finfo` + `getimagesize()`, max 2 MB, 1×1–4096×4096, `DB::afterCommit()` old
+file cleanup).
 
 ### Task 2.7 implementation gaps (historical snapshot)
 
@@ -37,7 +39,7 @@ Image upload, processing, and storage lifecycle management remain future work.
   described below are design requirements and planned work, not implemented
   backend controls.
 - Further schema-level and application-level differences are listed in
-  [WEEK2_REVIEW.md](./WEEK2_REVIEW.md). A documented design rule is not proof
+  [WEEK_2_REVIEW.md](./WEEK_2_REVIEW.md). A documented design rule is not proof
   that it is implemented or enforced.
 
 Physical table names use Laravel conventions (for example `users`, `products`,
@@ -220,9 +222,10 @@ Represents the current stock record for one Product.
 
 Product creation and availability reads do not create an Inventory row.
 Customer availability maps a missing or zero-stock row to `OUT_OF_STOCK` without
-hiding an otherwise eligible Product. Only this read-only boundary is
-implemented; controlled stock changes and Inventory Transactions are future
-Inventory Management work.
+hiding an otherwise eligible Product. Controlled stock changes (`Stock In`,
+`Stock Out`, `Stock Adjustment`, `Manual Reversal`, `Sales Deduction`, and
+`Cancellation Restoration`) are implemented via transactional Inventory
+services and immutable `inventory_transactions` records.
 
 ### 2.8 Inventory Transaction
 
@@ -428,7 +431,14 @@ the original Checkout Intent.
 - `intent_fingerprint`: server-computed SHA-256 fingerprint stored as `BINARY(32)`.
 - `order_id`: nullable foreign key to `ORDER.id`, associated after
 successful Checkout.
-- `created_at` and `updated_at`: record timestamps.
+- `outcome_status`: `VARCHAR(32)` default `'IN_PROGRESS'` (`IN_PROGRESS`,
+  `SUCCEEDED`, or `PRICE_CHANGED`), added via migration
+  `2026_12_22_000001_add_outcome_columns_to_checkout_idempotency_table.php`.
+- `http_status`: nullable `SMALLINT UNSIGNED` storing the replayed HTTP status
+  for persisted `SUCCEEDED` (`201`) and `PRICE_CHANGED` (`409`) outcomes.
+- `response_payload`: nullable `JSON` storing the replayed response body for
+  persisted `SUCCEEDED` and `PRICE_CHANGED` outcomes.
+- `created_at` and `updated_at`: record timestamps (`DATETIME(6)`).
 
 Enforce `UNIQUE(customer_id, idempotency_key)`. The request fingerprint uses
 canonical serialization followed by SHA-256; the exact canonical field set and
@@ -565,6 +575,9 @@ erDiagram
         string idempotency_key "VARCHAR(128); NOT NULL; UNIQUE with customer_id"
         string intent_fingerprint "SHA-256 BINARY(32); permanently retained"
         identifier order_id FK "nullable until successful Checkout"
+        string outcome_status "VARCHAR(32); IN_PROGRESS, SUCCEEDED, PRICE_CHANGED"
+        integer http_status "nullable SMALLINT UNSIGNED"
+        json response_payload "nullable JSON replay payload"
         datetime created_at
         datetime updated_at
     }
@@ -846,27 +859,20 @@ StockFlow preserves historical business facts rather than relying only on live P
 
 Historical inventory-cost field details are not yet fully specified. The requirements confirm that updating current Cost Price must not recalculate historical inventory costs; the exact transaction-level representation remains unresolved.
 
-## 8. Unresolved Technical Decisions
+## 8. Remaining Deferred Technical Decisions (Updated Week 7 Closeout)
 
-The following implementation details remain open; they do not reopen approved
-business rules or physical schema decisions:
+Previously open MVP schema/validation items (`checkout_idempotency` outcome
+columns `outcome_status`/`http_status`/`response_payload`, Cart quantity limit
+`1`–`999`, Product Image private UUID v4 storage and JPEG/PNG/WebP 2 MB rules,
+ISO alpha-2 country codes `MY`/`SG`/`US`, and simulated Payment Attempt methods
+`card`/`bank_transfer`/`e_wallet`) were approved and implemented in Week 7.
+Remaining deferred items (outside MVP scope):
 
-- **Remaining lengths and validation:** Category names, address fields,
-  and other lengths not explicitly approved. Product Name, Description, and
-  SKU validation lengths are now approved; `image_reference VARCHAR(512) NULL`
-  is implemented.
-- **Checkout Idempotency:** exact fingerprint field set and response-storage
-  schema.
-- **Order Item history:** no additional Product snapshots beyond the approved
-  product name, required `sku_snapshot VARCHAR(64)`, quantity, unit price, and
-  currency are confirmed; no `price_version` snapshot is required.
-- **Inventory Transaction history:** historical inventory-cost
-  representation remains unspecified.
-- **Other implementation details:** exact DDL and application validation
-  beyond approved constraints, Cart quantity upper bounds, SKU format and
-  validation, address validation limits, Product Image file restrictions, and
-  Payment Attempt idempotency-key content format. Inventory Reference Number
-  generation must be concurrency-safe and must not use `COUNT(*) + 1`.
+- **Inventory Transaction history:** historical inventory-cost representation
+  remains unspecified (updating current Cost Price never recalculates
+  historical inventory costs).
+- **Non-MVP extensions:** real payment gateways, dynamic shipping-fee
+  configuration tables, courier integration, and reporting.
 ## Source Scope
 
 This document is derived from `docs/REQUIREMENTS.md`, `docs/SYSTEM_DESIGN.md`, and the approved Day 4 conceptual ERD review. Where the requirements identify an open question, this document preserves it as unresolved rather than making a new business decision.
