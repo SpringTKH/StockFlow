@@ -1,0 +1,52 @@
+# Version control
+.git
+.gitignore
+.github
+
+# Environment & secret files (never bake into image layers)
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.crt
+*.p12
+
+# Dependencies & build outputs (installed/built cleanly inside Docker stages)
+node_modules
+**/node_modules
+backend/vendor
+frontend/dist
+frontend/node_modules
+
+# Runtime storage, private uploads, logs, and caches
+backend/storage/app/private/*
+!backend/storage/app/private/.gitignore
+backend/storage/app/public/*
+!backend/storage/app/public/.gitignore
+backend/storage/framework/cache/data/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/storage/logs/*
+!backend/storage/logs/.gitignore
+backend/bootstrap/cache/*
+!backend/bootstrap/cache/.gitignore
+
+# Backups, documentation, tests, IDE, and OS artifacts
+database-backups
+docs
+scripts
+README.md
+AGENTS.md
+backend/tests
+backend/phpunit.xml
+backend/migration-lab
+backend/test_*.php
+frontend/tests
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
