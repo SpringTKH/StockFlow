@@ -18,6 +18,7 @@ StockFlow is a full-stack **Inventory and Order Management System** built with L
 - Category creation, editing, archiving, and reactivation for authorized internal roles.
 - Product creation, editing, SKU validation, archiving, and reactivation, with active-category consistency checks.
 - Multi-currency product pricing management (`MYR`, `SGD`, `USD`) with optimistic price versioning.
+- **Product Image Management:** Authorized image upload, replacement, and deletion (`Admin`, `Manager`) with binary header/MIME validation (`finfo` + `getimagesize()`, JPEG/PNG/WebP only, SVG rejected, 2 MB limit), private UUID v4 storage, `DB::afterCommit()` cleanup, and authenticated/public retrieval with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`.
 
 ### Inventory Management
 - Per-product stock tracking with paginated inventory listings and product stock detail views.
@@ -76,6 +77,7 @@ StockFlow enforces fail-closed role-based access control (RBAC) across backend p
 - **Backend:** PHP 8.4 (`^8.3` in Composer), Laravel 13, Laravel Sanctum 4 (stateful cookie + CSRF SPA authentication)
 - **Database:** MySQL 8.4 (InnoDB transactions, row-level locking, unsigned BIGINT identifiers)
 - **Frontend:** React 19, TypeScript, Vite 8, React Router 7
+- **Containerization & Operations:** Docker Compose (4-service same-origin Nginx + PHP 8.4-FPM + Laravel Scheduler + MySQL 8.4), PowerShell demo scripts, Bash coordinated backup & disposable restore drill
 - **Testing & Code Quality:** Pest 5, Laravel Pint, Oxlint, TypeScript compiler (`tsc`), Node.js built-in test runner (`node:test`) with `jsdom`
 
 ---
@@ -93,12 +95,73 @@ StockFlow enforces fail-closed role-based access control (RBAC) across backend p
 
 ```text
 StockFlow/
-├── backend/        # Laravel 13 API application, migrations, seeders, policies, services, and Pest tests
-├── frontend/       # React 19 + TypeScript + Vite SPA, API services, role-guarded pages, and node:test suites
-├── docs/           # Architecture, requirements, database design, API contracts, status, and weekly reviews
-├── AGENTS.md       # Working rules and engineering standards for AI coding agents
-└── README.md       # Project overview and getting-started guide
+├── backend/              # Laravel 13 API application, migrations, seeders, policies, services, and Pest tests
+├── frontend/             # React 19 + TypeScript + Vite SPA, API services, role-guarded pages, and node:test suites
+├── docker/               # Multi-stage Dockerfiles (PHP 8.4-FPM, pinned Node 24.11.0 + Nginx), PHP/Nginx configs, env templates
+├── scripts/              # Local Docker Demo PowerShell scripts, optional Quick Tunnel script, backup.sh & restore-drill.md
+├── docs/                 # Architecture, requirements, database design, API contracts, Demo/Interview guides, weekly reviews
+├── docker-compose.yml    # Production-safe 4-service Docker architecture (web, app, scheduler, db)
+├── docker-compose.local.yml # Local HTTP Docker override for local smoke testing and demos
+├── AGENTS.md             # Working rules and engineering standards for AI coding agents
+└── README.md             # Project overview and getting-started guide
 ```
+
+---
+
+## Screenshots (Placeholders)
+
+> Screenshots are intentionally left as placeholders until captured from a live local demo session (no fabricated images).
+
+- `[Placeholder: Product Catalogue & Private Product Images]`
+- `[Placeholder: Inventory Management, Stock Adjustment & Immutable Transaction History]`
+- `[Placeholder: Customer Cart, Atomic Checkout & Simulated Payment Flow]`
+- `[Placeholder: Staff Fulfilment Packing-Slip View & Role-Based Navigation]`
+
+---
+
+## Quick Start: Local Docker Demo (Zero-Cost / RM0)
+
+The fastest way to run the full StockFlow stack locally on **Windows + Docker Desktop** is the isolated `stockflow-demo` Docker environment (does not touch any local development MySQL database or QA accounts):
+
+### 1. First-Time Initialization
+```powershell
+.\scripts\demo-up.ps1 -Init
+```
+This builds the Docker images, generates private local credentials in gitignored `docker/.env.demo`, runs migrations and seeders, boots all four containers (`web`, `app`, `scheduler`, `db`), and provisions six dedicated Demo accounts plus sample categories, multi-currency products with PNG images, inventory movements, and sample orders.
+
+- **Demo URL:** `http://localhost:8080` (loopback-only binding on `127.0.0.1:8080`)
+- **Demo Credentials:** Stored privately outside the repository at `%USERPROFILE%\.stockflow-demo\credentials.txt` (never hardcoded or printed to logs)
+
+### 2. Daily Start & Non-Destructive Stop
+```powershell
+.\scripts\demo-up.ps1    # Start existing stockflow-demo stack (reuses volumes)
+.\scripts\demo-down.ps1  # Stop stockflow-demo containers WITHOUT deleting volumes
+```
+
+For full setup details, optional temporary remote sharing via **Cloudflare Quick Tunnel** (`.\scripts\demo-tunnel-up.ps1`), and backup/restore instructions, see:
+- [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md)
+- [docs/WP_6_9_DEMO_ACCEPTANCE.md](docs/WP_6_9_DEMO_ACCEPTANCE.md)
+- [docs/INTERVIEW_DEMO_GUIDE.md](docs/INTERVIEW_DEMO_GUIDE.md)
+- [scripts/restore-drill.md](scripts/restore-drill.md)
+
+---
+
+## Security Notes
+
+- **Never commit secrets or real `.env` files** (`docker/.env.demo`, `docker/.env.local`, `docker/.env.production`, and `backend/.env` are gitignored and excluded from Docker build contexts).
+- **Never share Admin credentials publicly** — especially if using the optional temporary Cloudflare Quick Tunnel (`scripts/demo-tunnel-up.ps1`).
+- **Narrow Trusted Proxies:** Production and local Docker templates pin explicit proxy IPs instead of wildcards (`TRUSTED_PROXIES=*` is rejected by `TrustedProxyConfig`).
+- **Private Product Image Storage:** Uploaded images are validated via `finfo` + `getimagesize()`, stored outside the public web root under UUID v4 keys, and never directly served by Nginx.
+- **Internal Service Isolation:** Only Nginx (`web`) publishes a host port (`127.0.0.1:8080`); MySQL, PHP-FPM, and Scheduler stay strictly inside the internal Docker bridge network.
+
+---
+
+## Known Limitations
+
+- **Zero-Cost Local Demo Target:** StockFlow is packaged and validated as a local Docker Demo (optional Cloudflare Quick Tunnel provides only a temporary URL with no SLA). It is not deployed to a production VPS or paid cloud hosting.
+- **Simulated Payments:** Payment attempts are simulated for engineering demonstration; no real payment gateway or financial processing is integrated.
+- **Local HTTP Override:** `docker-compose.local.yml` sets `SESSION_SECURE_COOKIE=false` strictly for local HTTP testing; production HTTPS deployments must keep `SESSION_SECURE_COOKIE=true` behind a TLS reverse proxy.
+- **No Formal Load Test or External Security Audit:** Verification relies on automated Pest/node:test suites, multi-process MySQL concurrency tests, multi-role browser verification, and live Docker runtime acceptance testing.
 
 ---
 
@@ -273,6 +336,9 @@ Before starting a development task, consult the relevant project documentation r
 Start with:
 
 - [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)
+- [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md)
+- [docs/WP_6_9_DEMO_ACCEPTANCE.md](docs/WP_6_9_DEMO_ACCEPTANCE.md)
+- [docs/INTERVIEW_DEMO_GUIDE.md](docs/INTERVIEW_DEMO_GUIDE.md)
 - [docs/WEEK_6_REVIEW.md](docs/WEEK_6_REVIEW.md)
 
 For detailed requirements, workflows, and design decisions, refer to:
@@ -302,5 +368,5 @@ Do not read every historical review by default. Read only the documents relevant
 
 ## Current Project Status
 
-- **Implemented locally (Backend & Frontend MVP):** Authentication & RBAC, Product & Category management, multi-currency pricing, Inventory reads/writes (Stock In, Stock Out, Stock Adjustment), immutable Transaction History & Manual Reversal, Customer registration, atomic Account Country switching & Saved Addresses, Cart & atomic Checkout with idempotency and price-version checks, Order lifecycle & Staff Fulfilment, and simulated Payment Attempts with recovery and 24-hour expiry commands.
-- **Not yet completed:** Product image upload, Docker containerization, production hardening, and VPS deployment are not yet implemented. StockFlow is currently a local development application and is not deployed to production.
+- **Implemented & Verified Locally (Backend, Frontend, Docker Demo):** Authentication & fail-closed RBAC, Product & Category management, multi-currency pricing, private Product Image upload/retrieval, Inventory reads/writes (Stock In, Stock Out, Stock Adjustment), immutable Transaction History & Manual Reversal, Customer registration, atomic Account Country switching & Saved Addresses, Cart & atomic Checkout with idempotency and price-version checks, Order lifecycle & Staff Fulfilment, simulated Payment Attempts with recovery and 24-hour expiry commands, 4-service Docker Compose packaging, coordinated backup & disposable restore drill, and one-command Local Docker Demo (`stockflow-demo`).
+- **Deployment Scope:** StockFlow is currently positioned as a **Zero-Cost Local Docker Demo** (with optional temporary Cloudflare Quick Tunnel scripts prepared for remote interview demos). Production VPS hosting and real payment-gateway integration are intentionally out of scope.
